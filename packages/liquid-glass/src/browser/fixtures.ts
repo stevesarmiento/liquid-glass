@@ -196,6 +196,10 @@ export function makeBlurProbeInput(options: BlurProbeOptions): WebglGlassDrawInp
     mapSize: 16,
     blur: options.blur,
     chroma: 0,
+    // A "neutral" map texel is 128/255, not exactly one half; zero scale
+    // makes the displacement exactly zero anyway.
+    scaleX: 0,
+    scaleY: 0,
   });
   const neutral = new Uint8ClampedArray(16 * 16 * 4);
   for (let i = 0; i < neutral.length; i += 4) {
@@ -244,6 +248,10 @@ export function pixelGuardFixtures(): Array<[string, () => WebglGlassDrawInput]>
     ["no blur", () => makeRectInput({ lens: { blur: 0 }, pixelRatio: 2 })],
     ["heavy blur 8", () => makeRectInput({ lens: { blur: 8 }, pixelRatio: 2 })],
     ["very heavy blur 24", () => makeRectInput({ lens: { blur: 24 } })],
+    // Blurs heavy enough for the padded cell grid, where the lens can reach its edge.
+    ["heavy blur, lens at scene edge", () => makeRectInput({ lens: { blur: 12 }, lensX: 0, lensY: 0, pixelRatio: 2 })],
+    ["heavy blur, whole-scene viewport", () => makeRectInput({ lens: { blur: 12 }, viewport: "scene", pixelRatio: 3 })],
+    ["heavy blur, strong refraction past the edge", () => makeRectInput({ lens: { blur: 10, scaleX: 120, scaleY: 120 }, lensX: 150, lensY: 70, pixelRatio: 2 })],
     ["no chroma", () => makeRectInput({ lens: { chroma: 0 }, pixelRatio: 2 })],
     ["strong chroma", () => makeRectInput({ lens: { chroma: 2 }, pixelRatio: 2 })],
     ["square corners", () => makeRectInput({ lens: { radius: 0 } })],

@@ -15,9 +15,11 @@ import {
   createStubGl,
   createStubGlCanvas,
   dataUploads,
+  lastUniform,
   sceneUploads,
   textureAllocations,
 } from "./webgl/test-stub-gl";
+import { planBlur } from "./webgl/blur";
 import type { WebglGlassDrawInput } from "./webgl/renderer";
 
 function makeMap(size = 4): DisplacementMap {
@@ -618,6 +620,22 @@ describe("blurred-scene memory", () => {
     compositor.destroy();
   });
 
+  it("counts a downsampled scene at the size of its cell grid", () => {
+    // A 12 px blur on a 256 x 192 scene: a padded grid, far smaller than the scene.
+    const plan = planBlur(256, 192, 12);
+    const gridBytes = plan.width * plan.height * 4;
+    expect(gridBytes).toBeLessThan((256 * 192 * 4) / 4);
+    // Room for three such grids — not even one full-resolution scene.
+    const { compositor, add, blur, textures } = setup(gridBytes * 3);
+    const lens = { ...makeDrawInput().lens, blur: 12 };
+    const nodes = ["a", "b", "c"].map((key) => add(key, { lens, sceneWidth: 256, sceneHeight: 192 }));
+    for (const node of nodes) node.draw();
+    for (const node of nodes) node.draw();
+    expect(blur()).toEqual({ cacheHits: 3, cacheMisses: 3 });
+    expect(textures.deleted.length).toBe(0);
+    compositor.destroy();
+  });
+
   it("destroying an instance releases its scene and frees its share of the budget", () => {
     const { compositor, add, blur, textures, calls } = setup(SCENE_BYTES * 2);
     const a = add("a");
@@ -928,6 +946,67 @@ describe("layout in the shared canvas", () => {
       .update(makeDrawInput({ viewport: undefined }));
     compositor.flush();
     expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 64, 48]);
+    compositor.destroy();
+  });
+});
+
+describe("where the scene sits in its blurred texture", () => {
+  it("is the whole texture for an unblurred or lightly blurred scene", () => {
+    const { gl, uniformCalls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    for (const blur of [0, 2]) {
+      const base = makeDrawInput({ sceneKey: `blur-${blur}` });
+      instance.update({ ...base, lens: { ...base.lens, blur } });
+      compositor.flush();
+      expect(lastUniform(uniformCalls, "u_sceneUv")).toEqual([1, 1, 0, 0]);
+    }
+    compositor.destroy();
+  });
+
+  it("is the inner cells of the padded grid for a heavily blurred one", () => {
+    const { gl, uniformCalls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const base = makeDrawInput({ sceneWidth: 256, sceneHeight: 192, pixelRatio: 2 });
+    instance.update({ ...base, lens: { ...base.lens, blur: 12 } });
+    compositor.flush();
+
+    const plan = planBlur(512, 384, 24);
+    expect(plan.padX).toBeGreaterThan(0);
+    expect(lastUniform(uniformCalls, "u_sceneUv")).toEqual([
+      plan.innerWidth / plan.width,
+      plan.innerHeight / plan.height,
+      plan.padX / plan.width,
+      plan.padY / plan.height,
+    ]);
+    // The scene size the glass pass works in is unchanged: CSS pixels.
+    expect(lastUniform(uniformCalls, "u_sceneSize")).toEqual([256, 192]);
+    compositor.destroy();
+  });
+
+  it("follows each instance: two instances with different blurs keep their own mapping", () => {
+    const { gl, uniformCalls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const light = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const heavy = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const base = makeDrawInput({ sceneWidth: 256, sceneHeight: 192 });
+    const lightInput = { ...base, sceneKey: "light", lens: { ...base.lens, blur: 1 } };
+    const heavyInput = { ...base, sceneKey: "heavy", lens: { ...base.lens, blur: 20 } };
+    light.update(lightInput);
+    heavy.update(heavyInput);
+    compositor.flush();
+    // Cache hits from here on: the mapping must come from the stored scene.
+    uniformCalls.length = 0;
+    heavy.update(heavyInput);
+    light.update(lightInput);
+    compositor.flush();
+    const mappings = uniformCalls.filter((call) => call.name === "u_sceneUv").map((call) => call.values);
+    const plan = planBlur(256, 192, 20);
+    expect(mappings).toEqual([
+      [plan.innerWidth / plan.width, plan.innerHeight / plan.height, plan.padX / plan.width, plan.padY / plan.height],
+      [1, 1, 0, 0],
+    ]);
     compositor.destroy();
   });
 });
@@ -1518,7 +1597,7 @@ describe("destroy", () => {
     expect(getGlassPerfSnapshot().webglContexts.active).toBe(before.active + 1);
 
     compositor.destroy();
-    expect(count(calls, "deleteProgram")).toBe(2);
+    expect(count(calls, "deleteProgram")).toBe(3);
     expect(count(calls, "loseContext")).toBe(1);
     expect(compositor.isAvailable()).toBe(false);
     expect(compositor.instanceCount).toBe(0);

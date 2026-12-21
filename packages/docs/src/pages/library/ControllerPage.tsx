@@ -250,7 +250,7 @@ controller.destroy(); // cancels pending frames, disconnects observers`}</CodeBl
                 <td>Anywhere WebGL2 is available; downgrades to canvas otherwise (and on context loss)</td>
                 <td>Yes — preferred; draws the full shader chrome</td>
                 <td>
-                  GPU two-pass Gaussian blur, displacement, chroma split, and specular in one draw.
+                  GPU Gaussian blur (downsampled when wide), then displacement, chroma split, and specular in one draw.
                   Fastest path.
                 </td>
               </tr>

@@ -50,6 +50,9 @@ precision highp float;
 uniform sampler2D u_scene;
 uniform sampler2D u_map;
 uniform vec2 u_sceneSize;
+// Where the scene sits in u_scene: scene uv * xy + zw (the blur stage may
+// hand over a padded texture). (1, 1, 0, 0) when the texture is the scene.
+uniform vec4 u_sceneUv;
 uniform vec2 u_viewportOrigin;
 uniform vec2 u_viewportSize;
 // Rectangle this pass draws into, in framebuffer pixels: xy = bottom-left
@@ -149,9 +152,9 @@ void main() {
   }
   vec2 displacement = (mapTexel.rg - 0.5) * u_ratio;
   vec3 color;
-  color.r = texture(u_scene, clamp((cssPos + displacement * u_chromaScale.r) / u_sceneSize, 0.0, 1.0)).r;
-  color.g = texture(u_scene, clamp((cssPos + displacement * u_chromaScale.g) / u_sceneSize, 0.0, 1.0)).g;
-  color.b = texture(u_scene, clamp((cssPos + displacement * u_chromaScale.b) / u_sceneSize, 0.0, 1.0)).b;
+  color.r = texture(u_scene, clamp((cssPos + displacement * u_chromaScale.r) / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw).r;
+  color.g = texture(u_scene, clamp((cssPos + displacement * u_chromaScale.g) / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw).g;
+  color.b = texture(u_scene, clamp((cssPos + displacement * u_chromaScale.b) / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw).b;
   // Match render-utils specularAlpha: min(0.52, max(0, b*255 - 128) / 127 * 0.52).
   float spec = clamp((mapTexel.b * 255.0 - 128.0) / 127.0, 0.0, 1.0);
   float specAlpha = min(0.52, spec * 0.52);

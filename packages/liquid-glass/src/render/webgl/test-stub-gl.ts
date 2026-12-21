@@ -20,6 +20,14 @@ export function createStubGl(options: StubGlOptions = {}) {
   const textures = { created: [] as object[], deleted: [] as object[] };
   /** Textures that were bound after they had been deleted (always a bug). */
   const staleBinds: object[] = [];
+  /** Every uniform upload, in order: the uniform's name and the values given. */
+  const uniformCalls: Array<{ name: string; values: unknown[] }> = [];
+  const uniform =
+    (call: string) =>
+    (location: { name: string } | null, ...values: unknown[]) => {
+      calls.push(call);
+      uniformCalls.push({ name: location?.name ?? "", values });
+    };
   /** The framebuffer each `gl.drawArrays` call drew into, in order (null = the canvas). */
   const drawTargets: Array<object | null> = [];
   let boundFramebuffer: object | null = null;
@@ -123,12 +131,12 @@ export function createStubGl(options: StubGlOptions = {}) {
     deleteFramebuffer: record("deleteFramebuffer"),
     useProgram: record("useProgram"),
     getUniformLocation: (_program: unknown, name: string) => ({ name }),
-    uniform1i: record("uniform1i"),
-    uniform1f: record("uniform1f"),
-    uniform2f: record("uniform2f"),
-    uniform3f: record("uniform3f"),
-    uniform4f: record("uniform4f"),
-    uniform1fv: record("uniform1fv"),
+    uniform1i: uniform("uniform1i"),
+    uniform1f: uniform("uniform1f"),
+    uniform2f: uniform("uniform2f"),
+    uniform3f: uniform("uniform3f"),
+    uniform4f: uniform("uniform4f"),
+    uniform1fv: uniform("uniform1fv"),
     viewport: (...args: number[]) => {
       calls.push("viewport");
       viewports.push(args);
@@ -180,11 +188,23 @@ export function createStubGl(options: StubGlOptions = {}) {
     textures,
     staleBinds,
     drawTargets,
+    uniformCalls,
     timer,
     setContextLost(value: boolean) {
       contextLost = value;
     },
   };
+}
+
+/** The values of the last upload of the uniform called `name` (undefined if never set). */
+export function lastUniform(
+  uniformCalls: ReadonlyArray<{ name: string; values: unknown[] }>,
+  name: string,
+): unknown[] | undefined {
+  for (let i = uniformCalls.length - 1; i >= 0; i -= 1) {
+    if (uniformCalls[i].name === name) return uniformCalls[i].values;
+  }
+  return undefined;
 }
 
 /** `texImage2D` calls that upload a scene source (the 6-argument form). */

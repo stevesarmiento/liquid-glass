@@ -337,7 +337,7 @@ The controller and `GlassNode` accept a `renderer` option: `"svg"`,
 | Renderer | Scene source                   | Notes                                                                                                                                                                                            |
 | -------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `svg`    | live DOM                       | `feDisplacementMap` filter; the only renderer that can refract arbitrary HTML.                                                                                                                   |
-| `webgl`  | image / canvas / `ImageBitmap` | WebGL2 fragment shader; GPU two-pass Gaussian blur, displacement, chroma split, and specular in one draw. Fastest path.                                                                          |
+| `webgl`  | image / canvas / `ImageBitmap` | WebGL2 fragment shader; GPU Gaussian blur (downsampled when wide), then displacement, chroma split, and specular in one draw. Fastest path.                                                      |
 | `canvas` | image / canvas                 | CPU per-pixel sampling (`renderLocalGlassCanvas` / the controller's canvas overlay). Slow but dependency-free; the universal fallback.                                                           |
 | `auto`   | —                              | SVG for DOM scenes. Where the CPU canvas used to be chosen (Safari + `mode: "target"` + `sourceImageUrl`, or `GlassNode` `drawSource`), WebGL is tried first and the CPU canvas is the fallback. |
 
@@ -358,6 +358,12 @@ WebGL capabilities and limitations:
   variance-matched Gaussian instead of the CPU's box blur (slightly smoother
   tails), and the displacement map and mask edge are sampled with linear
   filtering/antialiasing instead of nearest/binary.
+- The blur costs about the same at every size. Wide blurs (sigma of 5 device
+  pixels and up, roughly `blur` 4 at 2x) run on a grid of cells up to 4 device
+  pixels wide instead of on every pixel; a blurred picture holds no detail
+  finer than that. The result stays within 4 of 255 levels of an exact
+  Gaussian at every `blur` and pixel ratio, which
+  `blur-quality.browser.test.ts` checks in Chrome, Safari and Firefox.
 
 For direct use, `createWebglGlassRenderer(canvas, options)` returns a
 renderer (or `null`) with `render`, `clear`, `isContextLost`, and `destroy`;

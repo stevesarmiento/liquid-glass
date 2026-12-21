@@ -6,7 +6,7 @@ import { MERGED_ALPHA_DISTANCE_RANGE } from "../../engine/merged";
 import { generateDisplacementMap } from "../../engine/ts-engine";
 import type { DisplacementMap } from "../../engine/types";
 import { createWebglGlassRenderer, type WebglGlassDrawInput } from "./renderer";
-import { BLUR_FRAGMENT_SHADER_SOURCE } from "./blur";
+import { BLUR_FRAGMENT_SHADER_SOURCE, planBlur } from "./blur";
 import { GLASS_FRAGMENT_SHADER_SOURCE, GLASS_VERTEX_SHADER_SOURCE } from "./shaders";
 
 /**
@@ -152,6 +152,7 @@ describe("shader sources", () => {
       "u_scene",
       "u_map",
       "u_sceneSize",
+      "u_sceneUv",
       "u_viewportOrigin",
       "u_viewportSize",
       "u_lensOrigin",
@@ -389,6 +390,36 @@ describe("createWebglGlassRenderer", () => {
     renderer?.destroy();
   });
 
+  it("tells the glass pass where the scene sits in its blurred texture", () => {
+    const { gl, calls } = createStubGl();
+    const renderer = createWebglGlassRenderer(createStubCanvas(gl))!;
+    const base = makeDrawInput();
+
+    // Light blur: the texture is the scene.
+    renderer.render({ ...base, lens: { ...base.lens, blur: 2 } });
+    expect(calls.filter((call) => call.startsWith("uniform4f:u_sceneUv="))).toEqual(["uniform4f:u_sceneUv=1,1,0,0"]);
+
+    // Heavy blur: the scene is the inner cells of a padded grid.
+    renderer.render({ ...base, sceneKey: "heavy", lens: { ...base.lens, blur: 12 } });
+    const plan = planBlur(64, 48, 12);
+    expect(plan.padX).toBeGreaterThan(0);
+    expect(calls).toContain(
+      `uniform4f:u_sceneUv=${[
+        plan.innerWidth / plan.width,
+        plan.innerHeight / plan.height,
+        plan.padX / plan.width,
+        plan.padY / plan.height,
+      ].join(",")}`,
+    );
+    renderer.destroy();
+  });
+
+  it("every scene read in the glass shader goes through that mapping", () => {
+    const reads = GLASS_FRAGMENT_SHADER_SOURCE.match(/texture\(u_scene,[^;]*;/g) ?? [];
+    expect(reads.length).toBe(3);
+    for (const read of reads) expect(read).toContain("* u_sceneUv.xy + u_sceneUv.zw");
+  });
+
   it("caches the blurred scene by sceneKey and re-blurs when it changes", () => {
     const { gl, calls } = createStubGl();
     const canvas = createStubCanvas(gl);
@@ -454,7 +485,7 @@ describe("createWebglGlassRenderer", () => {
     const renderer = createWebglGlassRenderer(canvas);
 
     renderer?.destroy();
-    expect(calls.filter((name) => name === "deleteProgram").length).toBe(2);
+    expect(calls.filter((name) => name === "deleteProgram").length).toBe(3);
     expect(calls.filter((name) => name === "deleteTexture").length).toBe(4);
     expect(calls.filter((name) => name === "deleteFramebuffer").length).toBe(2);
     expect(calls.filter((name) => name === "deleteBuffer").length).toBe(1);

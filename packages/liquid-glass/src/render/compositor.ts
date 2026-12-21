@@ -530,7 +530,7 @@ export function createGlassCompositor(
   function drawJob(r: GlResources, job: Job, scene: BlurredScene, x: number, yTop: number): void {
     drawGlassPass(gl, r, job.input, job.viewport, job.outW, job.outH, {
       mapTexture: getMapTexture(job.input.map),
-      sceneTexture: scene.texture,
+      scene,
       originX: x,
       // GL window coordinates run bottom-up; the layout is top-down.
       originY: glCanvas.height - yTop - job.outH,

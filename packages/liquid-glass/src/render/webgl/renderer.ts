@@ -14,6 +14,7 @@ import {
 import { CANVAS_STRENGTH } from "../cpu/render-utils";
 import {
   BLUR_FRAGMENT_SHADER_SOURCE,
+  DOWNSAMPLE_FRAGMENT_SHADER_SOURCE,
   blurredSceneMatches,
   createBlurStage,
   createBlurredScene,
@@ -32,9 +33,10 @@ import { GLASS_FRAGMENT_SHADER_SOURCE, GLASS_VERTEX_SHADER_SOURCE } from "./shad
  *
  * - the displacement map is uploaded as an RGBA texture (LINEAR,
  *   CLAMP_TO_EDGE) and decoded exactly like `sampleGlassChannel`
- * - the scene is blurred with a two-pass separable Gaussian into intermediate
- *   FBOs (the CPU path uses a single box blur; the Gaussian is
- *   variance-matched via `boxMatchedSigma`, which looks slightly smoother)
+ * - the scene is blurred with a separable Gaussian on a grid coarser than
+ *   the device pixels when the blur is wide enough to hide it (the CPU path
+ *   uses a single box blur; the Gaussian is variance-matched via
+ *   `boxMatchedSigma`, which looks slightly smoother)
  * - the blurred scene is cached keyed by `sceneKey` + size + blur, like the
  *   CPU path caches blurred pixels (the blur stage itself lives in blur.ts)
  *
@@ -99,6 +101,7 @@ interface GlassUniforms {
   scene: WebGLUniformLocation | null;
   map: WebGLUniformLocation | null;
   sceneSize: WebGLUniformLocation | null;
+  sceneUv: WebGLUniformLocation | null;
   viewportOrigin: WebGLUniformLocation | null;
   viewportSize: WebGLUniformLocation | null;
   outputRect: WebGLUniformLocation | null;
@@ -153,8 +156,8 @@ export interface GlResources {
 export interface GlassPassTarget {
   /** Displacement-map texture (default: `r.mapTexture`). */
   mapTexture?: WebGLTexture;
-  /** Blurred-scene texture (default: `r.scene.texture`). */
-  sceneTexture?: WebGLTexture;
+  /** Blurred scene to read the backdrop from (default: `r.scene`). */
+  scene?: BlurredScene;
   /** Bottom-left corner of the output rectangle, GL window coordinates (y up), device pixels. */
   originX?: number;
   originY?: number;
@@ -324,14 +327,21 @@ export function safeGetLoseContextExtension(gl: WebGL2RenderingContext): { loseC
 
 /** @internal Shared with the glass compositor. */
 export function createResources(gl: WebGL2RenderingContext): GlResources {
-  const blurProgram = createProgram(gl, GLASS_VERTEX_SHADER_SOURCE, BLUR_FRAGMENT_SHADER_SOURCE);
-  let glassProgram: WebGLProgram;
-  try {
-    glassProgram = createProgram(gl, GLASS_VERTEX_SHADER_SOURCE, GLASS_FRAGMENT_SHADER_SOURCE);
-  } catch (error) {
-    gl.deleteProgram(blurProgram);
-    throw error;
-  }
+  // Each program is released again if a later one fails to build.
+  const programs: WebGLProgram[] = [];
+  const build = (fragmentSource: string): WebGLProgram => {
+    try {
+      const program = createProgram(gl, GLASS_VERTEX_SHADER_SOURCE, fragmentSource);
+      programs.push(program);
+      return program;
+    } catch (error) {
+      for (const built of programs) gl.deleteProgram(built);
+      throw error;
+    }
+  };
+  const downsampleProgram = build(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE);
+  const blurProgram = build(BLUR_FRAGMENT_SHADER_SOURCE);
+  const glassProgram = build(GLASS_FRAGMENT_SHADER_SOURCE);
 
   const quadBuffer = requireResource(gl.createBuffer(), "buffer");
   gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
@@ -343,7 +353,7 @@ export function createResources(gl: WebGL2RenderingContext): GlResources {
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
   const mapTexture = createLinearTexture(gl);
-  const blur = createBlurStage(gl, blurProgram);
+  const blur = createBlurStage(gl, { downsample: downsampleProgram, blur: blurProgram });
   const scene = createBlurredScene(gl);
 
   return {
@@ -352,6 +362,7 @@ export function createResources(gl: WebGL2RenderingContext): GlResources {
       scene: gl.getUniformLocation(glassProgram, "u_scene"),
       map: gl.getUniformLocation(glassProgram, "u_map"),
       sceneSize: gl.getUniformLocation(glassProgram, "u_sceneSize"),
+      sceneUv: gl.getUniformLocation(glassProgram, "u_sceneUv"),
       viewportOrigin: gl.getUniformLocation(glassProgram, "u_viewportOrigin"),
       viewportSize: gl.getUniformLocation(glassProgram, "u_viewportSize"),
       outputRect: gl.getUniformLocation(glassProgram, "u_outputRect"),
@@ -526,13 +537,21 @@ export function drawGlassPass(
   gl.bindVertexArray(r.vao);
 
   gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, target.sceneTexture ?? r.scene.texture);
+  const scene = target.scene ?? r.scene;
+  gl.bindTexture(gl.TEXTURE_2D, scene.texture);
   gl.uniform1i(r.glassUniforms.scene, 0);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, target.mapTexture ?? r.mapTexture);
   gl.uniform1i(r.glassUniforms.map, 1);
 
   gl.uniform2f(r.glassUniforms.sceneSize, Math.max(1e-6, input.sceneWidth), Math.max(1e-6, input.sceneHeight));
+  gl.uniform4f(
+    r.glassUniforms.sceneUv,
+    scene.uvScale[0],
+    scene.uvScale[1],
+    scene.uvOffset[0],
+    scene.uvOffset[1],
+  );
   gl.uniform2f(r.glassUniforms.viewportOrigin, viewport.left, viewport.top);
   gl.uniform2f(r.glassUniforms.viewportSize, viewport.width, viewport.height);
   gl.uniform4f(r.glassUniforms.outputRect, originX, originY, outW, outH);

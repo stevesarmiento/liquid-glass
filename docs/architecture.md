@@ -93,7 +93,16 @@ Glass cost scales with animated pixels, not element count. The invariants:
   are skipped for unchanged content. Every compositor instance keeps its own
   blurred backdrop texture (64 MB cap, least recently drawn released first),
   so that skip holds on a screen full of controls, not only for the one drawn
-  last. Press tweens quantize the glow term
+  last.
+- **Blur works on cells, not device pixels.** A blurred backdrop holds no
+  detail finer than its blur, so `render/webgl/blur.ts` first averages the
+  scene into cells of `sigma / 2.5` device pixels (4 at most) and blurs that
+  grid; the glass pass reads it back with bilinear filtering. Blurs with a
+  sigma under 5 device pixels stay at full resolution. Above that, the grid
+  has the same number of cells at 1x, 2x and 3x, and a heavy blur costs about
+  what a light one does. Accuracy against an exact Gaussian is pinned by
+  `blur-quality.browser.test.ts`.
+- **Press tweens** quantize the glow term
   (`boostLens({ glowSteps })`) so a press touches a bounded set of cached maps
   while scale stays continuous via uniforms.
 - **Idle is free.** Renderers draw on demand only; the controller skips
