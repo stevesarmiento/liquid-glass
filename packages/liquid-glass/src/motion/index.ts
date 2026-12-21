@@ -39,3 +39,12 @@ export {
   type GlassGrabMotionOptions,
   type GlassGrabTransform,
 } from "./grab";
+export {
+  createGlassTicker,
+  glassTicker,
+  type GlassFrameSource,
+  type GlassTick,
+  type GlassTickHandlers,
+  type GlassTickPhase,
+  type GlassTicker,
+} from "./ticker";

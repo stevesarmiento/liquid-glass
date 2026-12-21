@@ -130,6 +130,21 @@ Glass cost scales with animated pixels, not element count. The invariants:
 - **Press tweens** quantize the glow term
   (`boostLens({ glowSteps })`) so a press touches a bounded set of cached maps
   while scale stays continuous via uniforms.
+- **Everything that animates shares one frame loop.** `motion/ticker.ts`
+  runs each frame in three passes: `motion` (advance springs and tweens),
+  `read` (measure the DOM), `draw` (write styles, draw canvases). The press
+  tween, the deformation and grab hooks, the dropdown's morph, the quality
+  sampler and the controller's coalesced apply all join it, so there is one
+  `requestAnimationFrame` per frame however many controls are moving, and
+  every layout read of a frame comes before its first write. It asks for
+  frames only while someone is subscribed.
+- **Motion does not depend on the frame rate.** `motion/spring.ts` evaluates
+  the exact solution of the damped oscillator, so a spring is in the same
+  place after 100ms at 60Hz, at 120Hz and through dropped frames. The
+  gesture state (`motion/press.ts`, `deformation.ts`, `grab.ts`) is free of
+  React and the DOM and stepped with frame deltas; the hooks in
+  `react/material/` only feed it pointer events and write its output to
+  elements. Every tuning number is in `motion/constants.ts`.
 - **Idle is free.** Renderers draw on demand only; the controller skips
   no-op applies via draw keys; `scene/render-gate.ts` (shared
   IntersectionObserver + visibilitychange) suspends offscreen/hidden glass and
@@ -158,7 +173,8 @@ Glass cost scales with animated pixels, not element count. The invariants:
   browser. The **pixel guard** renders a fixed matrix of draw inputs through
   the standalone renderer (the reference) and through the compositor and
   requires identical pixels; a change that claims to be pixel-neutral has to
-  keep it green. System Chrome by default; `LG_BROWSER=webkit`, `firefox` or
+  keep it green. `motion.browser.test.ts` runs the frame loop, the springs
+  and the hooks against the real frame clock and layout engine. System Chrome by default; `LG_BROWSER=webkit`, `firefox` or
   `all` runs Playwright's builds (`bunx playwright install webkit firefox`
   once).
 - `bun run bench:browser` and `bun run bench:engine` — throughput numbers

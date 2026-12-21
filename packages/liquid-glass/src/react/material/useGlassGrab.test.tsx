@@ -176,6 +176,34 @@ describe("useGlassGrab", () => {
     expect(onDeflection).not.toHaveBeenCalled();
   });
 
+  it("applyTransform: false never measures the element", () => {
+    let reads = 0;
+    for (const property of ["offsetWidth", "offsetHeight"] as const) {
+      Object.defineProperty(element, property, {
+        configurable: true,
+        get() {
+          reads += 1;
+          return 80;
+        },
+      });
+    }
+    mount({ applyTransform: false, onDeflection: () => undefined });
+    act(() => latest.grab(0, 0));
+    act(() => latest.pull(120, 40));
+    flushFrames(20);
+    act(() => latest.release());
+    flushFrames(400);
+    expect(reads).toBe(0);
+
+    // With the transform on it measures once per frame.
+    mount({});
+    act(() => latest.grab(0, 0));
+    act(() => latest.pull(120, 40));
+    flushFrames(5);
+    expect(reads).toBe(10);
+    act(() => latest.cancel());
+  });
+
   it("does nothing while disabled", () => {
     mount({ enabled: false });
 

@@ -10,20 +10,22 @@ import type { SpringConfig } from "./spring";
 // --- Springs ---------------------------------------------------------------
 
 /**
- * Spring used while the material is being pulled: stiff and near-critically
- * damped so the deformation feels glued to the pointer without reading as
- * rigid.
+ * Spring used while the material is being pulled: stiff and all but
+ * critically damped (ζ ≈ 0.97), so the deformation feels glued to the pointer
+ * without reading as rigid and does not overshoot.
  */
-export const GLASS_DEFORMATION_TRACK_SPRING: SpringConfig = { stiffness: 600, damping: 38 };
+export const GLASS_DEFORMATION_TRACK_SPRING: SpringConfig = { stiffness: 972, damping: 60.2 };
 /**
- * Spring used after release: underdamped so the material overshoots zero once
- * or twice on the way back — the bounce.
+ * Spring used after release: underdamped (ζ ≈ 0.44), so the material
+ * overshoots zero by about a fifth of the deflection and once more, smaller,
+ * on the way back — the bounce.
  */
-export const GLASS_DEFORMATION_RELEASE_SPRING: SpringConfig = { stiffness: 380, damping: 16 };
+export const GLASS_DEFORMATION_RELEASE_SPRING: SpringConfig = { stiffness: 447, damping: 18.6 };
 
-/** Largest integration sub-step of a spring, in ms. */
-export const SPRING_MAX_SUBSTEP_MS = 32;
-/** Largest total delta one spring `step` consumes, in ms. */
+/**
+ * Largest delta one spring `step` consumes, in ms. A longer gap (a background
+ * tab, a long stall) resumes the motion from here instead of skipping it.
+ */
 export const SPRING_MAX_FRAME_MS = 128;
 /** Seconds in one 60fps frame; converts velocity for the spring settle test. */
 export const SPRING_SETTLE_FRAME_S = 1 / 60;

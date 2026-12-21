@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeLensParams } from "../engine/defaults";
 import { MERGED_ALPHA_DISTANCE_RANGE } from "../engine/merged";
 import { createTsLiquidGlassEngine } from "../engine/ts-engine";
+import { glassTicker } from "../motion/ticker";
 import { createLiquidGlassController } from "./controller";
 import { createStubGl } from "../render/webgl/test-stub-gl";
 
@@ -178,6 +179,44 @@ describe("LiquidGlassController", () => {
     flushFrame();
 
     expect(controller.stats.applyCount).toBe(applies);
+  });
+
+  it("waits for its frame on the shared frame loop, in the draw pass", () => {
+    const { container, source } = createFixture();
+    const controller = createLiquidGlassController({
+      container,
+      source,
+      engine: createTsLiquidGlassEngine(),
+    });
+    flushFrame();
+    const before = glassTicker.size;
+    const applies = controller.stats.applyCount;
+
+    const order: string[] = [];
+    const leave = glassTicker.add({
+      motion: () => order.push(`motion:${controller.stats.applyCount - applies}`),
+      read: () => order.push(`read:${controller.stats.applyCount - applies}`),
+      draw: () => order.push(`draw:${controller.stats.applyCount - applies}`),
+    });
+    controller.setPosition({ x: 0.2, y: 0.3 });
+    controller.setPosition({ x: 0.3, y: 0.3 });
+    // One subscription for the pending apply, however often it was asked for.
+    expect(glassTicker.size).toBe(before + 2);
+    // Both ride one frame request.
+    expect(rafCallbacks.length).toBe(1);
+
+    flushFrame();
+    // Motion and read ran before the apply; the apply ran in the draw pass,
+    // after the subscriber that joined first.
+    expect(order).toEqual(["motion:0", "read:0", "draw:0"]);
+    expect(controller.stats.applyCount).toBe(applies + 1);
+    expect(glassTicker.size).toBe(before + 1);
+
+    controller.setPosition({ x: 0.4, y: 0.3 });
+    expect(glassTicker.size).toBe(before + 2);
+    controller.destroy();
+    expect(glassTicker.size).toBe(before + 1);
+    leave();
   });
 
   it("applies synchronously when requestAnimationFrame is unavailable", () => {

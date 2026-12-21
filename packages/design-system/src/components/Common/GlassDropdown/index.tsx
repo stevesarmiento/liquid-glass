@@ -16,6 +16,7 @@ import {
   generateMergedDisplacementMap,
   getSharedGlassCompositor,
   getSharedLiquidGlassEngine,
+  glassTicker,
   mergedMapKey,
   normalizeLensParams,
   parseCssColor,
@@ -71,9 +72,9 @@ const ITEM_REVEAL_PROGRESS = 0.55;
 /** Spring overshoot clamp for the lens interpolation (gooey "pop"). */
 const MAX_LENS_PROGRESS = 1.1;
 /** Slightly underdamped so the menu pops out of the trigger like liquid. */
-const OPEN_SPRING = { stiffness: 320, damping: 24 };
-/** Faster and calmer so the menu is reabsorbed without wobble. */
-const CLOSE_SPRING = { stiffness: 420, damping: 34 };
+const OPEN_SPRING = { stiffness: 413, damping: 30.7 };
+/** Faster and critically damped so the menu is reabsorbed without wobble. */
+const CLOSE_SPRING = { stiffness: 629, damping: 50.2 };
 /** How long the menu DOM stays visible after a close starts, in ms. */
 const CLOSE_HIDE_MS = 280;
 
@@ -397,8 +398,8 @@ interface GooState {
   sceneKey: string;
   sceneScale: number;
   spring: Spring;
-  raf: number | null;
-  lastTime: number | null;
+  /** Leaves the shared frame loop; null while the morph is not running. */
+  leaveLoop: (() => void) | null;
   itemsShown: boolean;
   mapKey: string | null;
   map: DisplacementMap | null;
@@ -510,8 +511,7 @@ const GlassDropdown = ({
       sceneKey: "",
       sceneScale: 1,
       spring: createSpring(isOpen ? CLOSE_SPRING : OPEN_SPRING),
-      raf: null,
-      lastTime: null,
+      leaveLoop: null,
       itemsShown: false,
       mapKey: null,
       map: null,
@@ -694,52 +694,46 @@ const GlassDropdown = ({
 
   const stopLoop = useCallback(() => {
     const goo = gooRef.current!;
-    if (goo.raf !== null) {
-      cancelAnimationFrame(goo.raf);
-      goo.raf = null;
-    }
-    goo.lastTime = null;
+    goo.leaveLoop?.();
+    goo.leaveLoop = null;
   }, []);
 
-  // Open-morph animation loop: one rAF, one draw per tick; self-stops once
+  // Open-morph animation on the shared frame loop: the spring advances in the
+  // motion pass, one draw follows in the draw pass; it leaves the loop once
   // the spring settles. (The hover chrome cross-fade was removed by design —
   // press is the only state cue, matching GlassButton.)
   const OPEN_SETTLE_EPSILON = 0.002;
 
   const startLoop = useCallback(() => {
     const goo = gooRef.current!;
-    if (goo.raf !== null) return;
-    const tick = (now: number) => {
-      goo.raf = null;
-      const dt = goo.lastTime === null ? 16 : now - goo.lastTime;
-      goo.lastTime = now;
-      goo.spring.step(dt);
-      if (
-        !goo.itemsShown &&
-        goo.spring.target === 1 &&
-        goo.spring.position >= ITEM_REVEAL_PROGRESS
-      ) {
-        goo.itemsShown = true;
-        menuRef.current?.setAttribute("data-open", "true");
-      }
-      if (goo.spring.isSettled(OPEN_SETTLE_EPSILON)) {
-        goo.spring.position = goo.spring.target;
-        goo.spring.velocity = 0;
-        goo.lastTime = null;
+    goo.leaveLoop ??= glassTicker.add({
+      motion(tick) {
+        goo.spring.step(tick.delta);
+      },
+      draw() {
+        if (
+          !goo.itemsShown &&
+          goo.spring.target === 1 &&
+          goo.spring.position >= ITEM_REVEAL_PROGRESS
+        ) {
+          goo.itemsShown = true;
+          menuRef.current?.setAttribute("data-open", "true");
+        }
+        if (goo.spring.isSettled(OPEN_SETTLE_EPSILON)) {
+          goo.spring.position = goo.spring.target;
+          goo.spring.velocity = 0;
+          stopLoop();
+        }
         drawFrame();
-        return;
       }
-      drawFrame();
-      goo.raf = requestAnimationFrame(tick);
-    };
-    goo.raf = requestAnimationFrame(tick);
-  }, [drawFrame]);
+    });
+  }, [drawFrame, stopLoop]);
 
   // Grab-the-material on the open menu. The transform pipeline is off
   // (applyTransform: false): the spring-tracked deflection is a DRAW INPUT —
   // it deforms lens L1 in the merged map (center + size, see lensesAt) and
   // gives the menu content a lighter parallax translate. onDeflection runs
-  // once per rAF from the hook's own loop, so calling drawFrame here IS the
+  // once per frame in the shared loop's draw pass, so calling drawFrame here IS the
   // frame request; deflection changes the lens geometry, so the map
   // regenerates per grab frame (the same bounded cost as the open morph) and
   // is fully cached again once the release bounce settles and the final

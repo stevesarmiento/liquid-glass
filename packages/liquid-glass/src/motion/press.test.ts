@@ -280,6 +280,26 @@ describe("createGlassPressTween", () => {
     expect(fine.value).toBe(coarse.value);
   });
 
+  it("a zero duration lands on the target with the first step, whatever its time", () => {
+    for (const stepAt of [500, 499, 501]) {
+      const tween = createGlassPressTween();
+      expect(tween.retarget(1, 500, 0, 0)).toBe(true);
+      expect(tween.step(stepAt)).toBe(false);
+      expect(tween.value).toBe(1);
+    }
+  });
+
+  it("never runs backwards when a step is stamped before the retarget", () => {
+    const tween = createGlassPressTween();
+    tween.retarget(1, 1000, 150, 260);
+    expect(tween.step(994)).toBe(true);
+    expect(tween.value).toBe(0);
+    const falling = createGlassPressTween(1);
+    falling.retarget(0, 1000, 150, 260);
+    falling.step(994);
+    expect(falling.value).toBe(1);
+  });
+
   it("snap jumps and stops", () => {
     const tween = createGlassPressTween();
     tween.retarget(1, 0, 150, 260);

@@ -16,10 +16,12 @@
  * hysteresis: degrading is fast (sustained jank is acute), upgrading is slow
  * and dwell-gated (flapping looks worse than staying a level down).
  *
- * The rAF sampler only runs while glass draws are happening (`noteGlassWork`)
- * and self-stops after an idle window — the governor never burns CPU on an
- * idle page.
+ * The sampler rides the shared frame loop (`motion/ticker.ts`), only while
+ * glass draws are happening (`noteGlassWork`), and leaves it after an idle
+ * window — the governor never burns CPU on an idle page.
  */
+
+import { glassTicker } from "../motion/ticker";
 
 export type GlassQualityLevel = 0 | 1 | 2 | 3;
 
@@ -118,7 +120,8 @@ const IDLE_RELAX_MS = 3000;
 let governor = createGlassQualityGovernor();
 let override: GlassQualityLevel | null = null;
 let monitoring = false;
-let rafId: number | null = null;
+/** Leaves the shared frame loop; null while the sampler is not on it. */
+let stopSampling: (() => void) | null = null;
 let relaxTimer: ReturnType<typeof setTimeout> | null = null;
 let lastFrameAt: number | null = null;
 let lastWorkAt = 0;
@@ -129,18 +132,17 @@ function notify(): void {
 }
 
 function sampleFrame(now: number): void {
-  rafId = null;
   if (lastFrameAt !== null && governor.step(now - lastFrameAt, now)) notify();
   lastFrameAt = now;
   if (now - lastWorkAt > IDLE_STOP_MS) {
     monitoring = false;
     lastFrameAt = null;
+    stopSampling?.();
+    stopSampling = null;
     // Idle = no glass load, so degradation is no longer justified: decay
     // back toward full quality instead of freezing at the degraded level.
     scheduleIdleRelax();
-    return;
   }
-  rafId = requestAnimationFrame(sampleFrame);
 }
 
 function scheduleIdleRelax(): void {
@@ -166,7 +168,7 @@ export function noteGlassWork(): void {
   if (monitoring) return;
   monitoring = true;
   lastFrameAt = null;
-  if (rafId === null) rafId = requestAnimationFrame(sampleFrame);
+  stopSampling ??= glassTicker.add({ motion: (tick) => sampleFrame(tick.time) });
 }
 
 /** Current effective level (test/override wins over the adaptive level). */
@@ -199,7 +201,7 @@ export function resetGlassQualityForTests(): void {
     clearTimeout(relaxTimer);
     relaxTimer = null;
   }
-  if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
-  rafId = null;
+  stopSampling?.();
+  stopSampling = null;
   notify();
 }

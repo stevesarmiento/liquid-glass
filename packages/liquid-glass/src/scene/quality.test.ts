@@ -1,10 +1,14 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { glassTicker } from "../motion/ticker";
 
 import {
   createGlassQualityGovernor,
   getGlassQualityLevel,
+  noteGlassWork,
   resetGlassQualityForTests,
   setGlassQualityOverride,
+  subscribeGlassQuality,
 } from "./quality";
 
 afterEach(() => {
@@ -111,3 +115,124 @@ describe("idle relax", () => {
   });
 });
 
+
+describe("the frame sampler", () => {
+  let frames: FrameRequestCallback[];
+  let clock: number;
+
+  /** Runs `count` frames `dtMs` apart; `work` marks glass work on each. */
+  const run = (count: number, dtMs: number, work = false) => {
+    for (let i = 0; i < count; i += 1) {
+      clock += dtMs;
+      if (work) noteGlassWork();
+      const pending = frames;
+      frames = [];
+      for (const callback of pending) callback(clock);
+    }
+  };
+
+  beforeEach(() => {
+    frames = [];
+    clock = 10_000;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
+      frames.push(callback);
+      return frames.length;
+    });
+    vi.stubGlobal("cancelAnimationFrame", () => {
+      frames = [];
+    });
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+  });
+
+  afterEach(() => {
+    resetGlassQualityForTests();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    expect(glassTicker.size).toBe(0);
+  });
+
+  it("does not run until glass work happens", () => {
+    expect(glassTicker.size).toBe(0);
+    expect(frames).toHaveLength(0);
+  });
+
+  it("joins the shared frame loop once, however much work is noted", () => {
+    noteGlassWork();
+    noteGlassWork();
+    noteGlassWork();
+    expect(glassTicker.size).toBe(1);
+    expect(frames).toHaveLength(1);
+    run(10, 16, true);
+    expect(glassTicker.size).toBe(1);
+    expect(frames).toHaveLength(1);
+  });
+
+  it("degrades under sustained slow frames while work continues, and tells its listeners", () => {
+    let notified = 0;
+    const unsubscribe = subscribeGlassQuality(() => (notified += 1));
+    run(20, 40, true);
+    expect(getGlassQualityLevel()).toBe(0);
+    // 30 frames over budget degrade one level; the next needs a 2s dwell.
+    run(50, 40, true);
+    expect(getGlassQualityLevel()).toBe(1);
+    expect(notified).toBe(1);
+    run(60, 40, true);
+    expect(getGlassQualityLevel()).toBe(2);
+    expect(notified).toBe(2);
+    unsubscribe();
+  });
+
+  it("stays at full quality on smooth frames", () => {
+    run(600, 16, true);
+    expect(getGlassQualityLevel()).toBe(0);
+  });
+
+  it("leaves the loop two seconds after the last glass work", () => {
+    noteGlassWork();
+    run(124, 16); // 1984ms idle
+    expect(glassTicker.size).toBe(1);
+    run(2, 16); // past 2000ms
+    expect(glassTicker.size).toBe(0);
+    expect(frames).toHaveLength(0);
+
+    // More work joins again, and the gap in between is not read as jank.
+    clock += 60_000;
+    noteGlassWork();
+    expect(glassTicker.size).toBe(1);
+    run(40, 16, true);
+    expect(getGlassQualityLevel()).toBe(0);
+  });
+
+  it("once idle, steps back toward full quality every three seconds", () => {
+    run(400, 40, true);
+    const degraded = getGlassQualityLevel();
+    expect(degraded).toBeGreaterThanOrEqual(2);
+
+    run(60, 40); // 2.4s without work: the sampler stops
+    expect(glassTicker.size).toBe(0);
+    expect(getGlassQualityLevel()).toBe(degraded);
+
+    for (let level = degraded - 1; level >= 0; level -= 1) {
+      clock += 3000;
+      vi.advanceTimersByTime(3000);
+      expect(getGlassQualityLevel()).toBe(level);
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does nothing where there are no animation frames", () => {
+    vi.stubGlobal("requestAnimationFrame", undefined);
+    noteGlassWork();
+    expect(glassTicker.size).toBe(0);
+  });
+
+  it("reset leaves the loop", () => {
+    noteGlassWork();
+    expect(glassTicker.size).toBe(1);
+    resetGlassQualityForTests();
+    expect(glassTicker.size).toBe(0);
+    expect(frames).toHaveLength(0);
+  });
+});

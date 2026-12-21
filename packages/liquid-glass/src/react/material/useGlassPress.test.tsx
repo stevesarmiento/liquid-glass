@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LensParams } from "../../engine/types";
 import { normalizeLensParams } from "../../engine/defaults";
 
+import { glassTicker } from "../../motion/ticker";
+
 import { useGlassPress, type GlassPress, type GlassPressOptions } from "./useGlassPress";
 
 function Harness({
@@ -168,6 +170,58 @@ describe("useGlassPress", () => {
     expect(latest.pressed).toBe(true);
     act(() => latest.handlers.onBlur({} as never));
     expect(latest.pressed).toBe(false);
+  });
+
+  it("drops a pending hold-release when it unmounts", () => {
+    mount({ tween: false });
+    act(() => latest.holdRelease());
+    expect(vi.getTimerCount()).toBe(1);
+    act(() => root.render(null));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("tweens progress over frames, and leaves the frame loop when it lands", () => {
+    mount();
+    expect(glassTicker.size).toBe(0);
+    act(() => latest.press());
+    expect(glassTicker.size).toBe(1);
+    expect(latest.progress).toBe(0);
+
+    const seen: number[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      act(() => {
+        vi.advanceTimersByTime(16);
+      });
+      seen.push(latest.progress);
+    }
+    // 150ms attack: strictly rising, then exactly 1.
+    expect(seen[0]).toBeGreaterThan(0);
+    expect(seen[0]).toBeLessThan(1);
+    for (let i = 1; i < seen.length; i += 1) expect(seen[i]).toBeGreaterThanOrEqual(seen[i - 1]!);
+    expect(seen[seen.length - 1]).toBe(1);
+    expect(glassTicker.size).toBe(0);
+  });
+
+  it("leaves the frame loop when it unmounts mid-tween", () => {
+    mount();
+    act(() => latest.press());
+    act(() => {
+      vi.advanceTimersByTime(32);
+    });
+    expect(glassTicker.size).toBe(1);
+    act(() => root.render(null));
+    expect(glassTicker.size).toBe(0);
+  });
+
+  it("jumps instead of tweening under prefers-reduced-motion", () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("reduce") }));
+    mount();
+    act(() => latest.press());
+    expect(latest.progress).toBe(1);
+    expect(glassTicker.size).toBe(0);
+    act(() => latest.cancel());
+    expect(latest.progress).toBe(0);
+    expect(glassTicker.size).toBe(0);
   });
 
   it("boostLens scales optics and glow with progress and clamps the glow", () => {

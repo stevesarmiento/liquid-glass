@@ -4,6 +4,7 @@ import { getCachedDisplacementMap } from "../engine/map-cache";
 import { MERGED_ALPHA_DISTANCE_RANGE, generateMergedDisplacementMap, mergedMapKey } from "../engine/merged";
 import { clampLensScales, clampMergedScales } from "../engine/map-slope";
 import { colorMatrixStringForScale, mapKey, targetBleed } from "../engine/ts-engine";
+import { glassTicker } from "../motion/ticker";
 import type {
   DisplacementMap,
   LensGeometry,
@@ -194,7 +195,8 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
   let warnedMergedFallback = false;
   let imageState: CanvasImageState | null = null;
   let destroyed = false;
-  let rafId: number | null = null;
+  /** Cancels the apply waiting for the next frame; null when none is. */
+  let cancelApply: (() => void) | null = null;
   // Created lazily on the first apply that wants WebGL; renderer stays null
   // when context creation fails so apply() falls back to the CPU canvas.
   let webglState: { canvas: HTMLCanvasElement; renderer: WebglGlassRenderer | null } | null = null;
@@ -290,10 +292,8 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
     },
     destroy() {
       destroyed = true;
-      if (rafId !== null && typeof cancelAnimationFrame === "function") {
-        cancelAnimationFrame(rafId);
-      }
-      rafId = null;
+      cancelApply?.();
+      cancelApply = null;
       if (mapRegenTimer !== null) {
         clearTimeout(mapRegenTimer);
         mapRegenTimer = null;
@@ -348,9 +348,8 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
       apply();
       return;
     }
-    if (rafId !== null) return;
-    rafId = requestAnimationFrame(() => {
-      rafId = null;
+    cancelApply ??= glassTicker.once("draw", () => {
+      cancelApply = null;
       apply();
     });
   }

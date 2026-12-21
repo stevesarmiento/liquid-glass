@@ -162,16 +162,17 @@ The glass material's interaction physics are public hooks in
 design-system components:
 
 - `useGlassPress(options?)` — the press state machine: pressed + post-release
-  hold (default 320ms), a rAF press tween (`progress` 0..1, ease-out cubic,
+  hold (default 320ms), a press tween (`progress` 0..1, ease-out cubic,
   reduced-motion aware), spreadable `handlers` (pointer-capture safety,
   Space/Enter parity), imperative `press`/`holdRelease`/`releaseIfIdle`/
   `cancel`, and `boostLens(lens, boost?)` for progress-scaled optics.
 - `useGlassDeformation(ref, options?)` — imperative spring-driven deformation:
-  `setPull(px, velocity?)` tracks stiff (600/38) through a rubberband curve,
-  `release()` bounces back underdamped (380/16), `cancel()` clears. The
-  default "pull" mode stretches from an edge anchor with cross-axis volume
-  conservation; "press" mode compresses around the center (a press squish).
-  Writes `transform` directly per rAF — no React state per frame.
+  `setPull(px, velocity?)` tracks stiff (972/60.2, no overshoot) through a
+  rubberband curve, `release()` bounces back underdamped (447/18.6),
+  `cancel()` clears. The default "pull" mode stretches from an edge anchor
+  with cross-axis volume conservation; "press" mode compresses around the
+  center (a press squish). Writes `transform` directly each frame — no React
+  state per frame.
 - `useGlassGrab(ref, options?)` — grabbable material: press-and-drag does not
   move the element, it elastically deforms it — the 2D deflection vector is
   rubberbanded, the element translates/stretches toward the pull while
@@ -185,7 +186,23 @@ design-system components:
   riding the press tween; feed the cursor with
   `updateGlassPointerLight(el, event)`.
 - `createSpring` / `rubberband` — the pure physics underneath (also exported
-  from the package root).
+  from the package root). The spring follows the exact solution of the damped
+  oscillator, so the motion is the same at 60 and 120Hz and through dropped
+  frames.
+
+All of these animate on one shared frame loop, `glassTicker`: every frame it
+runs each subscriber's `motion` pass (advance springs and tweens), then every
+`read` pass (measure the DOM), then every `draw` pass (write styles, draw
+canvases). There is one `requestAnimationFrame` per frame however many
+controls are moving, and layout is computed at most once per frame. Join it
+from your own code with `glassTicker.add({ motion, read, draw })` — it
+returns the function that leaves — or `glassTicker.once("draw", fn)`.
+
+The state behind the hooks is exported too, free of React and the DOM, for
+controls that are not React components: `createGlassPressMachine`,
+`createGlassPressTween`, `boostGlassLens`, `createGlassDeformationMachine`,
+`computeDeformationTransform`, `createGlassGrabMachine`,
+`computeGrabTransform`. Every tuning number is in `glassMotion`.
 
 ```tsx
 import { useRef } from "react";

@@ -199,7 +199,9 @@ export function createGlassPressTween(initial: 0 | 1 = 0): GlassPressTween {
     },
     step(nowMs) {
       if (!running) return false;
-      const t = Math.min(1, (nowMs - startedAt) / durationMs);
+      // A frame's timestamp can lie a little before the moment the tween was
+      // aimed (both happen within one frame): that is progress 0, not negative.
+      const t = durationMs > 0 ? Math.min(1, Math.max(0, (nowMs - startedAt) / durationMs)) : 1;
       value = from + (target - from) * easeOutCubic(t);
       running = t < 1;
       return running;

@@ -10,9 +10,8 @@ import * as constants from "./constants";
 describe("motion constants", () => {
   it("are the tuned values", () => {
     expect({ ...constants }).toEqual({
-      GLASS_DEFORMATION_TRACK_SPRING: { stiffness: 600, damping: 38 },
-      GLASS_DEFORMATION_RELEASE_SPRING: { stiffness: 380, damping: 16 },
-      SPRING_MAX_SUBSTEP_MS: 32,
+      GLASS_DEFORMATION_TRACK_SPRING: { stiffness: 972, damping: 60.2 },
+      GLASS_DEFORMATION_RELEASE_SPRING: { stiffness: 447, damping: 18.6 },
       SPRING_MAX_FRAME_MS: 128,
       SPRING_SETTLE_FRAME_S: 1 / 60,
       SPRING_SETTLE_EPSILON: 0.01,

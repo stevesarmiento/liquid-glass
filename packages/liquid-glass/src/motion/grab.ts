@@ -71,9 +71,9 @@ export interface GlassGrabMotionOptions {
   maxPx?: number;
   /** Rubberband falloff in px — higher means a slower approach to maxPx. Defaults to 90. */
   falloffPx?: number;
-  /** Spring used while tracking the pull. Defaults to GLASS_DEFORMATION_TRACK_SPRING (600/38). */
+  /** Spring used while tracking the pull. Defaults to GLASS_DEFORMATION_TRACK_SPRING. */
   trackSpring?: SpringConfig;
-  /** Spring used after release (the bounce). Defaults to GLASS_DEFORMATION_RELEASE_SPRING (380/16). */
+  /** Spring used after release (the bounce). Defaults to GLASS_DEFORMATION_RELEASE_SPRING. */
   releaseSpring?: SpringConfig;
 }
 

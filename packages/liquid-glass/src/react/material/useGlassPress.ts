@@ -8,11 +8,8 @@ import {
   useState,
 } from "react";
 
-import {
-  PRESS_HOLD_MS,
-  PRESS_TWEEN_IN_MS,
-  PRESS_TWEEN_OUT_MS,
-} from "../../motion/constants";
+import { now } from "../../motion/clock";
+import { PRESS_HOLD_MS, PRESS_TWEEN_IN_MS, PRESS_TWEEN_OUT_MS } from "../../motion/constants";
 import {
   boostGlassLens,
   createGlassPressMachine,
@@ -23,6 +20,7 @@ import {
   type GlassPressMachine,
   type GlassPressTween,
 } from "../../motion/press";
+import { glassTicker } from "../../motion/ticker";
 
 import { prefersReducedMotion, safeReleasePointerCapture, safeSetPointerCapture } from "./shared";
 
@@ -50,7 +48,7 @@ export interface GlassPressOptions {
   forcePressed?: boolean;
   /**
    * When false, `progress` snaps to 0/1 with `pressed` instead of tweening —
-   * no rAF, no per-frame re-renders. For consumers that only need the
+   * no frame loop, no per-frame re-renders. For consumers that only need the
    * hold/release state machine. Defaults to true.
    */
   tween?: boolean;
@@ -75,7 +73,7 @@ export interface GlassPress<T extends Element = Element> {
   /** Raw pressed state (includes the post-release hold and `forcePressed`). */
   pressed: boolean;
   /**
-   * Tweened 0..1 press progress (rAF, ease-out cubic). Jumps instantly under
+   * Tweened 0..1 press progress (one step per frame, ease-out cubic). Jumps instantly under
    * `prefers-reduced-motion`, or when `tween: false`.
    */
   progress: number;
@@ -102,26 +100,21 @@ export interface GlassPress<T extends Element = Element> {
 }
 
 /**
- * Tweens 0..1 toward the pressed state with rAF so pressed cues are fluid
- * instead of a one-frame swap. Jumps instantly under reduced motion. When
- * `enabled` is false the tween is bypassed entirely (the caller derives the
- * snapped value), so no per-frame state updates occur.
+ * Tweens 0..1 toward the pressed state on the shared frame loop so pressed
+ * cues are fluid instead of a one-frame swap. Jumps instantly under reduced
+ * motion. When `enabled` is false the tween is bypassed entirely (the caller
+ * derives the snapped value), so no per-frame state updates occur.
  */
 function usePressProgress(pressed: boolean, inMs: number, outMs: number, enabled: boolean): number {
   const [progress, setProgress] = useState(pressed ? 1 : 0);
   const tweenRef = useRef<GlassPressTween | null>(null);
   tweenRef.current ??= createGlassPressTween(pressed ? 1 : 0);
-  const frameRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!enabled) return undefined;
 
     const tween = tweenRef.current as GlassPressTween;
     const target = pressed ? 1 : 0;
-    if (frameRef.current !== null) {
-      cancelAnimationFrame(frameRef.current);
-      frameRef.current = null;
-    }
     tween.stop();
     if (tween.value === target) return undefined;
     if (prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
@@ -130,20 +123,14 @@ function usePressProgress(pressed: boolean, inMs: number, outMs: number, enabled
       return undefined;
     }
 
-    tween.retarget(target, performance.now(), inMs, outMs);
-    const step = (now: number) => {
-      const running = tween.step(now);
-      setProgress(tween.value);
-      frameRef.current = running ? requestAnimationFrame(step) : null;
-    };
-    frameRef.current = requestAnimationFrame(step);
-
-    return () => {
-      if (frameRef.current !== null) {
-        cancelAnimationFrame(frameRef.current);
-        frameRef.current = null;
-      }
-    };
+    tween.retarget(target, now(), inMs, outMs);
+    const leave = glassTicker.add({
+      motion(tick) {
+        if (!tween.step(tick.time)) leave();
+        setProgress(tween.value);
+      },
+    });
+    return leave;
   }, [enabled, inMs, outMs, pressed]);
 
   return progress;
@@ -151,7 +138,7 @@ function usePressProgress(pressed: boolean, inMs: number, outMs: number, enabled
 
 /**
  * The glass press state machine: pressed state with a post-release hold (the
- * material stays excited for `holdMs` after a release), a rAF press tween for
+ * material stays excited for `holdMs` after a release), a press tween for
  * fluid optics, and a progress-scaled lens boost.
  *
  * Two ways to consume it:

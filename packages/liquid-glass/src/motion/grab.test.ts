@@ -166,6 +166,22 @@ describe("createGlassGrabMachine", () => {
     expect([machine.dx, machine.dy]).toEqual([0, 0]);
   });
 
+  it("keeps bouncing along one axis while the other is already at rest", () => {
+    for (const axis of ["x", "y"] as const) {
+      const { machine } = make();
+      machine.grab(0, 0);
+      machine.pull(axis === "x" ? 1000 : 0, axis === "y" ? 1000 : 0);
+      run(machine, 120);
+      machine.release();
+      const trace = run(machine, 2000);
+      expect(trace.length).toBeGreaterThan(10);
+      const along = trace.map(([dx, dy]) => (axis === "x" ? dx : dy));
+      const across = trace.map(([dx, dy]) => (axis === "x" ? dy : dx));
+      expect(Math.min(...along)).toBeLessThan(-0.5);
+      expect(Math.max(...across.map(Math.abs))).toBe(0);
+    }
+  });
+
   it("pulls after a release are ignored", () => {
     const { machine } = make();
     machine.grab(0, 0);

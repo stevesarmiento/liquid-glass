@@ -1,7 +1,6 @@
 import { type RefObject, useEffect, useMemo, useRef } from "react";
 
 import {
-  FIRST_FRAME_MS,
   GLASS_DEFORMATION_RELEASE_SPRING,
   GLASS_DEFORMATION_TRACK_SPRING,
 } from "../../motion/constants";
@@ -13,6 +12,7 @@ import {
   type GlassDeformationOptions,
   type GlassPointerVelocityTracker,
 } from "../../motion/deformation";
+import { glassTicker } from "../../motion/ticker";
 
 import { prefersReducedMotion } from "./shared";
 
@@ -31,7 +31,7 @@ export interface GlassDeformationHandle {
    * e.g. the pointer's overshoot past a clamp point (0 while inside the
    * range), or a fixed press depth. The first call after release/cancel
    * begins a new deformation: it latches `enabled`/reduced-motion and starts
-   * the rAF loop with the tracking spring.
+   * stepping with the tracking spring.
    *
    * `velocity` optionally feeds the lag stretch with an instantaneous pointer
    * velocity sample in px/ms (see `createGlassPointerVelocityTracker`); the
@@ -44,15 +44,9 @@ export interface GlassDeformationHandle {
   cancel(): void;
 }
 
-interface DeformationLoop {
-  machine: GlassDeformationMachine;
-  rafId: number | null;
-  lastFrameTime: number | null;
-}
-
 /**
  * Imperative material-deformation driver for glass elements (thumbs, knobs,
- * whole controls). Runs a damped spring per rAF and writes
+ * whole controls). Steps a damped spring on the shared frame loop and writes
  * `transform`/`transform-origin` directly on the target element — no React
  * state per frame. In "pull" mode the transform stretches the element away
  * from an anchor on the side opposite the pull while constricting it on the
@@ -70,19 +64,20 @@ export function useGlassDeformation<T extends HTMLElement>(
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
-  const loopRef = useRef<DeformationLoop | null>(null);
-  loopRef.current ??= {
-    machine: createGlassDeformationMachine({
-      options: () => optionsRef.current,
-      reducedMotion: prefersReducedMotion,
-    }),
-    rafId: null,
-    lastFrameTime: null,
-  };
+  const machineRef = useRef<GlassDeformationMachine | null>(null);
+  machineRef.current ??= createGlassDeformationMachine({
+    options: () => optionsRef.current,
+    reducedMotion: prefersReducedMotion,
+  });
 
   const handle = useMemo<GlassDeformationHandle>(() => {
-    const loop = loopRef.current as DeformationLoop;
-    const { machine } = loop;
+    const machine = machineRef.current as GlassDeformationMachine;
+    /** Leaves the shared frame loop; null while not on it. */
+    let leave: (() => void) | null = null;
+    /** Whether this frame's step left the material in motion. */
+    let moving = false;
+    /** The element's extent along the axis, measured this frame. */
+    let sizePx = 0;
 
     const clearTransform = () => {
       const element = targetRef.current;
@@ -91,44 +86,41 @@ export function useGlassDeformation<T extends HTMLElement>(
       element.style.transformOrigin = "";
     };
 
-    const applyTransform = (deformationPx: number) => {
-      const element = targetRef.current;
-      if (!element) return;
-
-      const { axis, mode, volumeConservation, sizePx } = optionsRef.current;
-      const mapped = computeDeformationTransform(deformationPx, {
-        axis,
-        mode,
-        volumeConservation,
-        sizePx: sizePx ?? (axis === "y" ? element.offsetHeight : element.offsetWidth),
-      });
-      element.style.transformOrigin = mapped.transformOrigin;
-      element.style.transform = mapped.transform;
-    };
-
-    const tick = (frameTime: number) => {
-      loop.rafId = null;
-      const dt = loop.lastFrameTime === null ? FIRST_FRAME_MS : frameTime - loop.lastFrameTime;
-      loop.lastFrameTime = frameTime;
-
-      if (!machine.step(dt)) {
-        clearTransform();
-        return;
-      }
-      applyTransform(machine.position);
-      loop.rafId = requestAnimationFrame(tick);
+    const stopLoop = () => {
+      leave?.();
+      leave = null;
     };
 
     const startLoop = () => {
-      if (loop.rafId !== null) return;
-      loop.lastFrameTime = null;
-      loop.rafId = requestAnimationFrame(tick);
-    };
-
-    const stopLoop = () => {
-      if (loop.rafId === null) return;
-      cancelAnimationFrame(loop.rafId);
-      loop.rafId = null;
+      leave ??= glassTicker.add({
+        motion(tick) {
+          moving = machine.step(tick.delta);
+        },
+        read() {
+          const element = targetRef.current;
+          if (!moving || !element) return;
+          const { axis, sizePx: fixed } = optionsRef.current;
+          sizePx = fixed ?? (axis === "y" ? element.offsetHeight : element.offsetWidth);
+        },
+        draw() {
+          if (!moving) {
+            stopLoop();
+            clearTransform();
+            return;
+          }
+          const element = targetRef.current;
+          if (!element) return;
+          const { axis, mode, volumeConservation } = optionsRef.current;
+          const mapped = computeDeformationTransform(machine.position, {
+            axis,
+            mode,
+            volumeConservation,
+            sizePx,
+          });
+          element.style.transformOrigin = mapped.transformOrigin;
+          element.style.transform = mapped.transform;
+        },
+      });
     };
 
     return {
