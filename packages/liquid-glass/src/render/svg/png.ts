@@ -3,6 +3,17 @@ import type { DisplacementMap } from "../../engine/types";
 let canvas: HTMLCanvasElement | null = null;
 let context: CanvasRenderingContext2D | null = null;
 
+/**
+ * Encodes a displacement map as a PNG data: URL, through a 2D canvas.
+ *
+ * The canvas is the fast path, not a shortcut. Measured Dec 2026 against a
+ * PNG written straight from the bytes in JS (stored, uncompressed): the
+ * browser's own encoder was quicker at every map size in Chrome, WebKit and
+ * Firefox (1024²: 5.8 / 10 / 8ms against 10.7 / 26 / 46ms), its URLs were 3
+ * to 20 times shorter (256²: 40K characters against 350K), and the bytes
+ * came back exact either way. Turning the data URL into a blob costs about
+ * 0.5ms more at 1024².
+ */
 export function displacementMapToPngDataUrl(map: DisplacementMap): string {
   if (typeof document === "undefined") {
     throw new Error("displacementMapToPngDataUrl requires a browser document");
