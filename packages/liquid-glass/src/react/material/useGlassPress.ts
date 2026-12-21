@@ -8,34 +8,25 @@ import {
   useState,
 } from "react";
 
-import type { LensParams } from "../../engine/types";
+import {
+  PRESS_HOLD_MS,
+  PRESS_TWEEN_IN_MS,
+  PRESS_TWEEN_OUT_MS,
+} from "../../motion/constants";
+import {
+  boostGlassLens,
+  createGlassPressMachine,
+  createGlassPressTween,
+  isGlassActivationKey,
+  type GlassBoostableLens,
+  type GlassLensBoost,
+  type GlassPressMachine,
+  type GlassPressTween,
+} from "../../motion/press";
 
 import { prefersReducedMotion, safeReleasePointerCapture, safeSetPointerCapture } from "./shared";
 
-/** How long the pressed cue is held after a release before it relaxes, in ms. */
-const DEFAULT_HOLD_MS = 320;
-/** Press tween attack duration, in ms. */
-const DEFAULT_TWEEN_IN_MS = 150;
-/** Press tween release duration, in ms. */
-const DEFAULT_TWEEN_OUT_MS = 260;
-/** Default pressed-optics boost: lens scale multiplier at full press. */
-const DEFAULT_BOOST_SCALE = 1.15;
-/** Default pressed-optics boost: additive glow at full press. */
-const DEFAULT_BOOST_GLOW = 0.45;
-/** Default cap for the boosted glow. */
-const DEFAULT_MAX_GLOW = 2;
-
-/** True for the keys that activate a button-like control (Space/Enter). */
-export const isGlassActivationKey = (key: string): boolean =>
-  key === " " || key === "Enter" || key === "Spacebar";
-
-/**
- * Minimal lens shape `boostLens` operates on. Allows preset lenses that omit
- * derived fields (e.g. `mapSize`, which GlassNode auto-computes).
- */
-export type GlassBoostableLens = Partial<LensParams> & Pick<LensParams, "scaleX" | "scaleY" | "glow">;
-
-const easeOutCubic = (t: number): number => 1 - (1 - t) ** 3;
+export { isGlassActivationKey, type GlassBoostableLens, type GlassLensBoost };
 
 export interface GlassPressOptions {
   /** Hold duration after release before the pressed cue relaxes. Defaults to 320ms. */
@@ -63,27 +54,6 @@ export interface GlassPressOptions {
    * hold/release state machine. Defaults to true.
    */
   tween?: boolean;
-}
-
-/** Progress-scaled optics boost applied by `boostLens`. */
-export interface GlassLensBoost {
-  /** Lens scale multiplier at full press. Defaults to 1.15. */
-  scale?: number;
-  /** Additive glow at full press. Defaults to 0.45. */
-  glow?: number;
-  /** Cap for the boosted glow. Defaults to 2. */
-  maxGlow?: number;
-  /**
-   * Quantizes the GLOW term of the tween to this many steps. Glow is the only
-   * boosted parameter baked into the displacement map (`mapKey` excludes
-   * scaleX/scaleY), so each tween frame at continuous glow generates a fresh
-   * O(mapSize²) map. With e.g. 8 steps a full press touches at most 9 map-
-   * cache keys — shared by every control with the same optics — while the
-   * dominant visible cue (scale) stays perfectly continuous via shader
-   * uniforms / feColorMatrix. Endpoints (progress 0 and 1) are always exact.
-   * Omit for the legacy continuous glow.
-   */
-  glowSteps?: number;
 }
 
 /**
@@ -139,33 +109,32 @@ export interface GlassPress<T extends Element = Element> {
  */
 function usePressProgress(pressed: boolean, inMs: number, outMs: number, enabled: boolean): number {
   const [progress, setProgress] = useState(pressed ? 1 : 0);
-  const progressRef = useRef(progress);
+  const tweenRef = useRef<GlassPressTween | null>(null);
+  tweenRef.current ??= createGlassPressTween(pressed ? 1 : 0);
   const frameRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!enabled) return undefined;
 
+    const tween = tweenRef.current as GlassPressTween;
     const target = pressed ? 1 : 0;
     if (frameRef.current !== null) {
       cancelAnimationFrame(frameRef.current);
       frameRef.current = null;
     }
-    if (progressRef.current === target) return undefined;
+    tween.stop();
+    if (tween.value === target) return undefined;
     if (prefersReducedMotion() || typeof requestAnimationFrame !== "function") {
-      progressRef.current = target;
+      tween.snap(target);
       setProgress(target);
       return undefined;
     }
 
-    const from = progressRef.current;
-    const duration = target > from ? inMs : outMs;
-    const started = performance.now();
+    tween.retarget(target, performance.now(), inMs, outMs);
     const step = (now: number) => {
-      const t = Math.min(1, (now - started) / duration);
-      const value = from + (target - from) * easeOutCubic(t);
-      progressRef.current = value;
-      setProgress(value);
-      frameRef.current = t < 1 ? requestAnimationFrame(step) : null;
+      const running = tween.step(now);
+      setProgress(tween.value);
+      frameRef.current = running ? requestAnimationFrame(step) : null;
     };
     frameRef.current = requestAnimationFrame(step);
 
@@ -195,9 +164,8 @@ export function useGlassPress<T extends Element = Element>(
   options: GlassPressOptions = {},
 ): GlassPress<T> {
   const {
-    holdMs = DEFAULT_HOLD_MS,
-    tweenInMs = DEFAULT_TWEEN_IN_MS,
-    tweenOutMs = DEFAULT_TWEEN_OUT_MS,
+    tweenInMs = PRESS_TWEEN_IN_MS,
+    tweenOutMs = PRESS_TWEEN_OUT_MS,
     forcePressed = false,
     tween = true,
   } = options;
@@ -206,49 +174,13 @@ export function useGlassPress<T extends Element = Element>(
   optionsRef.current = options;
 
   const [isPressed, setIsPressed] = useState(false);
-  const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(
-    () => () => {
-      if (releaseTimerRef.current !== null) {
-        clearTimeout(releaseTimerRef.current);
-      }
-    },
-    [],
-  );
 
   const methods = useMemo(() => {
-    const clearReleaseTimer = () => {
-      if (releaseTimerRef.current !== null) {
-        clearTimeout(releaseTimerRef.current);
-        releaseTimerRef.current = null;
-      }
-    };
-
-    const press = () => {
-      clearReleaseTimer();
-      setIsPressed(true);
-    };
-
-    const holdRelease = () => {
-      setIsPressed(true);
-      clearReleaseTimer();
-      releaseTimerRef.current = setTimeout(() => {
-        setIsPressed(false);
-        releaseTimerRef.current = null;
-      }, optionsRef.current.holdMs ?? DEFAULT_HOLD_MS);
-    };
-
-    const releaseIfIdle = () => {
-      if (releaseTimerRef.current !== null) return false;
-      setIsPressed(false);
-      return true;
-    };
-
-    const cancel = () => {
-      clearReleaseTimer();
-      setIsPressed(false);
-    };
+    const machine: GlassPressMachine = createGlassPressMachine({
+      holdMs: () => optionsRef.current.holdMs ?? PRESS_HOLD_MS,
+      onChange: setIsPressed,
+    });
+    const { cancel, holdRelease, press, releaseIfIdle } = machine;
 
     const handlers: GlassPressHandlers<T> = {
       onPointerDown(event) {
@@ -284,8 +216,10 @@ export function useGlassPress<T extends Element = Element>(
       },
     };
 
-    return { cancel, handlers, holdRelease, press, releaseIfIdle };
+    return { cancel, dispose: machine.dispose, handlers, holdRelease, press, releaseIfIdle };
   }, []);
+
+  useEffect(() => () => methods.dispose(), [methods]);
 
   const pressed = isPressed || forcePressed;
   const tweenedProgress = usePressProgress(pressed, tweenInMs, tweenOutMs, tween);
@@ -300,18 +234,7 @@ export function useGlassPress<T extends Element = Element>(
     releaseIfIdle: methods.releaseIfIdle,
     cancel: methods.cancel,
     boostLens<L extends GlassBoostableLens>(lens: L, boost?: GlassLensBoost): L {
-      const scale = boost?.scale ?? DEFAULT_BOOST_SCALE;
-      const glow = boost?.glow ?? DEFAULT_BOOST_GLOW;
-      const maxGlow = boost?.maxGlow ?? DEFAULT_MAX_GLOW;
-      const glowSteps = boost?.glowSteps;
-      const glowProgress =
-        glowSteps && glowSteps > 0 ? Math.round(progress * glowSteps) / glowSteps : progress;
-      return {
-        ...lens,
-        scaleX: lens.scaleX * (1 + (scale - 1) * progress),
-        scaleY: lens.scaleY * (1 + (scale - 1) * progress),
-        glow: Math.min(maxGlow, lens.glow + glow * glowProgress),
-      };
+      return boostGlassLens(lens, progress, boost);
     },
   };
 }

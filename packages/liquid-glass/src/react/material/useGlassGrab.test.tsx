@@ -2,12 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  computeGrabTransform,
-  useGlassGrab,
-  type GlassGrabHandle,
-  type GlassGrabOptions,
-} from "./useGlassGrab";
+import { useGlassGrab, type GlassGrabHandle, type GlassGrabOptions } from "./useGlassGrab";
 
 function Harness({
   options,
@@ -42,40 +37,6 @@ function flushFrames(count: number, dtMs = 16): void {
 
 const pointerEvent = (element: Element, clientX: number, clientY: number, pointerId = 1) =>
   ({ button: 0, clientX, clientY, currentTarget: element, pointerId }) as never;
-
-describe("computeGrabTransform", () => {
-  const OPTIONS = { sizePx: 80, stretchFactor: 0.5, volumeConservation: 0.65, translateFactor: 0.45 };
-
-  it("returns null (identity) at ~zero deflection", () => {
-    expect(computeGrabTransform(0, 0, OPTIONS)).toBeNull();
-    expect(computeGrabTransform(1e-4, -1e-4, OPTIONS)).toBeNull();
-  });
-
-  it("maps a +x deflection to translate + axis-aligned stretch with cross constriction", () => {
-    const mapped = computeGrabTransform(8, 0, OPTIONS);
-    expect(mapped).not.toBeNull();
-    // translate = deflection · translateFactor; stretch = 8/80 · 0.5 = 0.05.
-    expect(mapped!.transform).toBe(
-      "translate(3.6px, 0px) rotate(0deg) scale(1.05, 0.9675) rotate(0deg)",
-    );
-    expect(mapped!.transformOrigin).toBe("center");
-  });
-
-  it("rotates the stretch axis onto the deflection direction", () => {
-    const mapped = computeGrabTransform(0, 8, OPTIONS);
-    expect(mapped!.transform).toContain("rotate(90deg)");
-    expect(mapped!.transform).toContain("rotate(-90deg)");
-    expect(mapped!.transform).toContain("translate(0px, 3.6px)");
-
-    const diagonal = computeGrabTransform(5, 5, OPTIONS);
-    expect(diagonal!.transform).toContain("rotate(45deg)");
-  });
-
-  it("caps the stretch at 8% no matter the deflection", () => {
-    const mapped = computeGrabTransform(400, 0, { ...OPTIONS, sizePx: 10 });
-    expect(mapped!.transform).toContain("scale(1.08,");
-  });
-});
 
 describe("useGlassGrab", () => {
   let host: HTMLDivElement;

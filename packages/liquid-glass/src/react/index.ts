@@ -9,7 +9,7 @@ export {
   type GlassTone,
 } from "./GlassSurface";
 export { ensureLiquidGlassStyles, LIQUID_GLASS_STYLES } from "./inject-styles";
-export { createSpring, rubberband, type Spring, type SpringConfig } from "./material/spring";
+export * from "../motion";
 export {
   GlassPressEffects,
   updateGlassPointerLight,

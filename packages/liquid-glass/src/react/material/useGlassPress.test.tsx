@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LensParams } from "../../engine/types";
 import { normalizeLensParams } from "../../engine/defaults";
 
-import { useGlassPress, isGlassActivationKey, type GlassPress, type GlassPressOptions } from "./useGlassPress";
+import { useGlassPress, type GlassPress, type GlassPressOptions } from "./useGlassPress";
 
 function Harness({
   options,
@@ -211,15 +211,5 @@ describe("useGlassPress", () => {
     expect(latest.boostLens(lens, boost).glow).toBeCloseTo(0.95, 10);
     // Scale stays continuous/unquantized at the endpoint.
     expect(latest.boostLens(lens, boost).scaleX).toBeCloseTo(lens.scaleX * 1.15, 10);
-  });
-});
-
-describe("isGlassActivationKey", () => {
-  it("matches Space and Enter (including legacy Spacebar)", () => {
-    expect(isGlassActivationKey(" ")).toBe(true);
-    expect(isGlassActivationKey("Enter")).toBe(true);
-    expect(isGlassActivationKey("Spacebar")).toBe(true);
-    expect(isGlassActivationKey("a")).toBe(false);
-    expect(isGlassActivationKey("Escape")).toBe(false);
   });
 });

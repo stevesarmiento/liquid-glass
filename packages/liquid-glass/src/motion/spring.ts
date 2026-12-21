@@ -37,12 +37,12 @@ export interface Spring {
   isSettled(epsilon?: number): boolean;
 }
 
-/** Largest integration sub-step, in ms. */
-const MAX_SUBSTEP_MS = 32;
-/** Largest total delta consumed by a single `step` call, in ms. */
-const MAX_FRAME_MS = 128;
-/** Seconds in one 60fps frame; used to convert velocity for the settle test. */
-const SETTLE_FRAME_S = 1 / 60;
+import {
+  SPRING_MAX_FRAME_MS,
+  SPRING_MAX_SUBSTEP_MS,
+  SPRING_SETTLE_EPSILON,
+  SPRING_SETTLE_FRAME_S,
+} from "./constants";
 
 export function createSpring(initialConfig: SpringConfig): Spring {
   let stiffness = initialConfig.stiffness;
@@ -79,8 +79,8 @@ export function createSpring(initialConfig: SpringConfig): Spring {
     step(dtMs: number) {
       if (!Number.isFinite(dtMs) || dtMs <= 0) return position;
 
-      const totalMs = Math.min(dtMs, MAX_FRAME_MS);
-      const substeps = Math.ceil(totalMs / MAX_SUBSTEP_MS);
+      const totalMs = Math.min(dtMs, SPRING_MAX_FRAME_MS);
+      const substeps = Math.ceil(totalMs / SPRING_MAX_SUBSTEP_MS);
       const h = totalMs / substeps / 1000;
 
       for (let i = 0; i < substeps; i += 1) {
@@ -91,9 +91,9 @@ export function createSpring(initialConfig: SpringConfig): Spring {
 
       return position;
     },
-    isSettled(epsilon = 0.01) {
+    isSettled(epsilon = SPRING_SETTLE_EPSILON) {
       return (
-        Math.abs(position - target) <= epsilon && Math.abs(velocity) * SETTLE_FRAME_S <= epsilon
+        Math.abs(position - target) <= epsilon && Math.abs(velocity) * SPRING_SETTLE_FRAME_S <= epsilon
       );
     }
   };
