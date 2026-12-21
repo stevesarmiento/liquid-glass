@@ -12,6 +12,7 @@ import {
   setGlassGpuTimingSupported,
 } from "../scene/perf-stats";
 import { createCanvasSizer, packShelves } from "./atlas-pack";
+import { blurredSceneMatches, prepareBlurredScene } from "./webgl/blur";
 import type { WebglGlassDrawInput, WebglGlassViewport } from "./contract";
 import {
   clampPixelRatio,
@@ -21,7 +22,6 @@ import {
   deleteResources,
   drawGlassPass,
   getWebgl2Context,
-  prepareBlurredScene,
   safeGetLoseContextExtension,
   uploadMapTexture,
   type GlResources,
@@ -415,24 +415,24 @@ export function createGlassCompositor(
     // blurred scene at a time, so the key carries the instance id. The common
     // case — one instance animating across consecutive frames — still hits.
     const blurRadiusPx = Math.round(Math.max(0, input.lens.blur) * pixelRatio);
-    const scopedKey = input.sceneKey !== undefined ? `i${record.id}|${input.sceneKey}` : null;
-    const cacheValid =
-      scopedKey !== null &&
-      r.cache.sceneKey === scopedKey &&
-      r.cache.sceneWidth === sceneW &&
-      r.cache.sceneHeight === sceneH &&
-      r.cache.blurRadiusPx === blurRadiusPx;
+    const key = {
+      sceneKey: input.sceneKey !== undefined ? `i${record.id}|${input.sceneKey}` : null,
+      sceneWidth: sceneW,
+      sceneHeight: sceneH,
+      blurRadiusPx,
+    };
+    const cacheValid = blurredSceneMatches(r.scene, key);
     countBlurCache(cacheValid);
     if (!cacheValid) {
-      prepareBlurredScene(gl, r, input, sceneW, sceneH, blurRadiusPx, pixelRatio);
-      r.cache.sceneKey = scopedKey;
-      r.cache.sceneWidth = sceneW;
-      r.cache.sceneHeight = sceneH;
-      r.cache.blurRadiusPx = blurRadiusPx;
+      prepareBlurredScene(gl, r.blur, r.vao, r.scene, input, sceneW, sceneH, blurRadiusPx, pixelRatio);
+      r.scene.key = key;
     }
-    // GL window coordinates run bottom-up; the layout is top-down.
-    const originY = glCanvas.height - yTop - job.outH;
-    drawGlassPass(gl, r, input, job.viewport, job.outW, job.outH, getMapTexture(input.map), x, originY);
+    drawGlassPass(gl, r, input, job.viewport, job.outW, job.outH, {
+      mapTexture: getMapTexture(input.map),
+      originX: x,
+      // GL window coordinates run bottom-up; the layout is top-down.
+      originY: glCanvas.height - yTop - job.outH,
+    });
   }
 
   /** Copies each drawn rectangle into its instance's visible canvas. Runs after ALL the chunk's GL draws. */
@@ -514,7 +514,7 @@ export function createGlassCompositor(
                 // this one keeps its previous pixels and is handed to its
                 // fallback. The blur target may hold a half-prepared scene,
                 // so drop its key.
-                r.cache.sceneKey = null;
+                r.scene.key.sceneKey = null;
                 rejected.push(job.record);
               }
             }

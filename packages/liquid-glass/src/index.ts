@@ -163,4 +163,4 @@ export {
   boxMatchedSigma,
   gaussianBlurKernel,
   type GaussianBlurKernel,
-} from "./render/webgl/shaders";
+} from "./render/webgl/blur";

@@ -169,6 +169,71 @@ export function makeMergedInput(options: MergedFixtureOptions = {}): WebglGlassD
   };
 }
 
+export interface BlurProbeOptions {
+  /** Lens blur, CSS px. */
+  blur: number;
+  pixelRatio?: number;
+  sceneWidth?: number;
+  sceneHeight?: number;
+  seed?: number;
+  scene?: HTMLCanvasElement;
+}
+
+/**
+ * A draw input that shows the blurred scene and nothing else: a neutral
+ * displacement map (no refraction, no specular), square corners, no chrome,
+ * and a viewport that covers the whole scene. What comes out is exactly what
+ * the glass pass reads from the blur stage, so blur can be measured alone.
+ */
+export function makeBlurProbeInput(options: BlurProbeOptions): WebglGlassDrawInput {
+  const pixelRatio = options.pixelRatio ?? 1;
+  const sceneWidth = options.sceneWidth ?? 240;
+  const sceneHeight = options.sceneHeight ?? 120;
+  const lens = normalizeLensParams({
+    width: sceneWidth,
+    height: sceneHeight,
+    radius: 0,
+    mapSize: 16,
+    blur: options.blur,
+    chroma: 0,
+  });
+  const neutral = new Uint8ClampedArray(16 * 16 * 4);
+  for (let i = 0; i < neutral.length; i += 4) {
+    neutral[i] = 128;
+    neutral[i + 1] = 128;
+    neutral[i + 2] = 128;
+    neutral[i + 3] = 255;
+  }
+  return {
+    scene:
+      options.scene ??
+      makeScene(Math.round(sceneWidth * pixelRatio), Math.round(sceneHeight * pixelRatio), options.seed ?? 0),
+    map: { width: 16, height: 16, rgba: neutral },
+    lens,
+    geometry: { left: 0, top: 0, width: sceneWidth, height: sceneHeight, radius: 0 },
+    sceneWidth,
+    sceneHeight,
+    viewport: { left: 0, top: 0, width: sceneWidth, height: sceneHeight },
+    fit: "fill",
+    pixelRatio,
+  };
+}
+
+/** Blur sizes that matter: off, sub-pixel, the component defaults, a modal, and very large. */
+export const BLUR_PROBE_SIZES = [0, 0.5, 1.2, 2.4, 6, 12, 32] as const;
+export const BLUR_PROBE_RATIOS = [1, 2, 3] as const;
+
+/** The blur-probe matrix: [label, input factory]. */
+export function blurProbeFixtures(): Array<[string, () => WebglGlassDrawInput]> {
+  const fixtures: Array<[string, () => WebglGlassDrawInput]> = [];
+  for (const pixelRatio of BLUR_PROBE_RATIOS) {
+    for (const blur of BLUR_PROBE_SIZES) {
+      fixtures.push([`blur ${blur} @${pixelRatio}x`, () => makeBlurProbeInput({ blur, pixelRatio })]);
+    }
+  }
+  return fixtures;
+}
+
 /** The canonical pixel-guard matrix: [label, input factory]. */
 export function pixelGuardFixtures(): Array<[string, () => WebglGlassDrawInput]> {
   return [

@@ -1,11 +1,7 @@
 import { clampLensScales, clampMergedScales } from "../../engine/map-slope";
 import { MERGED_ALPHA_DISTANCE_RANGE } from "../../engine/merged";
 import type { DisplacementMap } from "../../engine/types";
-import type {
-  WebglGlassDrawInput,
-  WebglGlassSceneSource,
-  WebglGlassViewport,
-} from "../contract";
+import type { WebglGlassDrawInput, WebglGlassViewport } from "../contract";
 import {
   addGlassStageTime,
   countBlurCache,
@@ -18,11 +14,17 @@ import {
 import { CANVAS_STRENGTH } from "../cpu/render-utils";
 import {
   BLUR_FRAGMENT_SHADER_SOURCE,
-  GLASS_FRAGMENT_SHADER_SOURCE,
-  GLASS_VERTEX_SHADER_SOURCE,
-  gaussianBlurKernel,
-  type GaussianBlurKernel,
-} from "./shaders";
+  blurredSceneMatches,
+  createBlurStage,
+  createBlurredScene,
+  createLinearTexture,
+  deleteBlurStage,
+  deleteBlurredScene,
+  prepareBlurredScene,
+  type BlurStage,
+  type BlurredScene,
+} from "./blur";
+import { GLASS_FRAGMENT_SHADER_SOURCE, GLASS_VERTEX_SHADER_SOURCE } from "./shaders";
 
 /**
  * GPU renderer for the glass lens. Mirrors the CPU canvas path
@@ -34,7 +36,7 @@ import {
  *   FBOs (the CPU path uses a single box blur; the Gaussian is
  *   variance-matched via `boxMatchedSigma`, which looks slightly smoother)
  * - the blurred scene is cached keyed by `sceneKey` + size + blur, like the
- *   CPU path caches blurred pixels
+ *   CPU path caches blurred pixels (the blur stage itself lives in blur.ts)
  *
  * The module makes no DOM assumptions beyond the canvas it is given, so it is
  * SSR-safe to import (no GL or window access at module scope).
@@ -65,8 +67,6 @@ export interface WebglGlassRenderer {
   destroy(): void;
 }
 
-const COPY_KERNEL: GaussianBlurKernel = { weights: [1], stride: 1, taps: 1 };
-
 const REQUIRED_GL_METHODS = [
   "createShader",
   "shaderSource",
@@ -94,15 +94,6 @@ const REQUIRED_GL_METHODS = [
   "viewport",
   "drawArrays",
 ] as const;
-
-interface BlurUniforms {
-  source: WebGLUniformLocation | null;
-  uvScale: WebGLUniformLocation | null;
-  uvOffset: WebGLUniformLocation | null;
-  direction: WebGLUniformLocation | null;
-  kernel: WebGLUniformLocation | null;
-  taps: WebGLUniformLocation | null;
-}
 
 interface GlassUniforms {
   scene: WebGLUniformLocation | null;
@@ -145,28 +136,28 @@ interface GlassUniforms {
 
 /** @internal Shared with the glass compositor (glass-compositor.ts). */
 export interface GlResources {
-  blurProgram: WebGLProgram;
   glassProgram: WebGLProgram;
-  blurUniforms: BlurUniforms;
   glassUniforms: GlassUniforms;
   quadBuffer: WebGLBuffer;
   vao: WebGLVertexArrayObject;
-  sourceTexture: WebGLTexture;
+  /** The blur program and its shared scratch objects (see blur.ts). */
+  blur: BlurStage;
+  /** The blurred scene the glass pass reads by default. */
+  scene: BlurredScene;
   mapTexture: WebGLTexture;
-  /** The blurred scene lives here after prepareBlurredScene. */
-  pingTexture: WebGLTexture;
-  pongTexture: WebGLTexture;
-  pingFbo: WebGLFramebuffer;
-  pongFbo: WebGLFramebuffer;
-  fboWidth: number;
-  fboHeight: number;
-  cache: {
-    sceneKey: string | null;
-    sceneWidth: number;
-    sceneHeight: number;
-    blurRadiusPx: number;
-    map: DisplacementMap | null;
-  };
+  /** The map currently uploaded to `mapTexture`. */
+  uploadedMap: DisplacementMap | null;
+}
+
+/** Where a glass pass draws, and what it reads. Everything defaults to the renderer's own. */
+export interface GlassPassTarget {
+  /** Displacement-map texture (default: `r.mapTexture`). */
+  mapTexture?: WebGLTexture;
+  /** Blurred-scene texture (default: `r.scene.texture`). */
+  sceneTexture?: WebGLTexture;
+  /** Bottom-left corner of the output rectangle, GL window coordinates (y up), device pixels. */
+  originX?: number;
+  originY?: number;
 }
 
 export function createWebglGlassRenderer(
@@ -244,25 +235,22 @@ export function createWebglGlassRenderer(
 
       // Match the CPU path: blur radius in device pixels.
       const blurRadiusPx = Math.round(Math.max(0, input.lens.blur) * pixelRatio);
-      const sceneKey = input.sceneKey ?? null;
-      const cacheValid =
-        sceneKey !== null &&
-        r.cache.sceneKey === sceneKey &&
-        r.cache.sceneWidth === sceneW &&
-        r.cache.sceneHeight === sceneH &&
-        r.cache.blurRadiusPx === blurRadiusPx;
+      const key = {
+        sceneKey: input.sceneKey ?? null,
+        sceneWidth: sceneW,
+        sceneHeight: sceneH,
+        blurRadiusPx,
+      };
+      const cacheValid = blurredSceneMatches(r.scene, key);
       countBlurCache(cacheValid);
       if (!cacheValid) {
-        prepareBlurredScene(gl, r, input, sceneW, sceneH, blurRadiusPx, pixelRatio);
-        r.cache.sceneKey = sceneKey;
-        r.cache.sceneWidth = sceneW;
-        r.cache.sceneHeight = sceneH;
-        r.cache.blurRadiusPx = blurRadiusPx;
+        prepareBlurredScene(gl, r.blur, r.vao, r.scene, input, sceneW, sceneH, blurRadiusPx, pixelRatio);
+        r.scene.key = key;
       }
 
-      if (r.cache.map !== input.map) {
+      if (r.uploadedMap !== input.map) {
         uploadMapTexture(gl, r.mapTexture, input.map);
-        r.cache.map = input.map;
+        r.uploadedMap = input.map;
       }
 
       drawGlassPass(gl, r, input, viewport, outW, outH);
@@ -354,30 +342,12 @@ export function createResources(gl: WebGL2RenderingContext): GlResources {
   gl.enableVertexAttribArray(0);
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
-  const sourceTexture = createLinearTexture(gl);
   const mapTexture = createLinearTexture(gl);
-  const pingTexture = createLinearTexture(gl);
-  const pongTexture = createLinearTexture(gl);
-
-  const pingFbo = requireResource(gl.createFramebuffer(), "framebuffer");
-  gl.bindFramebuffer(gl.FRAMEBUFFER, pingFbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pingTexture, 0);
-  const pongFbo = requireResource(gl.createFramebuffer(), "framebuffer");
-  gl.bindFramebuffer(gl.FRAMEBUFFER, pongFbo);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, pongTexture, 0);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  const blur = createBlurStage(gl, blurProgram);
+  const scene = createBlurredScene(gl);
 
   return {
-    blurProgram,
     glassProgram,
-    blurUniforms: {
-      source: gl.getUniformLocation(blurProgram, "u_source"),
-      uvScale: gl.getUniformLocation(blurProgram, "u_uvScale"),
-      uvOffset: gl.getUniformLocation(blurProgram, "u_uvOffset"),
-      direction: gl.getUniformLocation(blurProgram, "u_direction"),
-      kernel: gl.getUniformLocation(blurProgram, "u_kernel"),
-      taps: gl.getUniformLocation(blurProgram, "u_taps"),
-    },
     glassUniforms: {
       scene: gl.getUniformLocation(glassProgram, "u_scene"),
       map: gl.getUniformLocation(glassProgram, "u_map"),
@@ -420,31 +390,22 @@ export function createResources(gl: WebGL2RenderingContext): GlResources {
     },
     quadBuffer,
     vao,
-    sourceTexture,
+    blur,
+    scene,
     mapTexture,
-    pingTexture,
-    pongTexture,
-    pingFbo,
-    pongFbo,
-    fboWidth: 0,
-    fboHeight: 0,
-    cache: { sceneKey: null, sceneWidth: 0, sceneHeight: 0, blurRadiusPx: -1, map: null },
+    uploadedMap: null,
   };
 }
 
 /** @internal Shared with the glass compositor. */
 export function deleteResources(gl: WebGL2RenderingContext, r: GlResources): void {
   try {
-    gl.deleteProgram(r.blurProgram);
+    deleteBlurStage(gl, r.blur);
     gl.deleteProgram(r.glassProgram);
     gl.deleteBuffer(r.quadBuffer);
     gl.deleteVertexArray(r.vao);
-    gl.deleteTexture(r.sourceTexture);
     gl.deleteTexture(r.mapTexture);
-    gl.deleteTexture(r.pingTexture);
-    gl.deleteTexture(r.pongTexture);
-    gl.deleteFramebuffer(r.pingFbo);
-    gl.deleteFramebuffer(r.pongFbo);
+    deleteBlurredScene(gl, r.scene);
   } catch {
     // Deleting on a lost context is a no-op; ignore.
   }
@@ -499,126 +460,9 @@ function compileShader(gl: WebGL2RenderingContext, type: number, source: string)
   return shader;
 }
 
-function createLinearTexture(gl: WebGL2RenderingContext): WebGLTexture {
-  const texture = requireResource(gl.createTexture(), "texture");
-  gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return texture;
-}
-
 function requireResource<T>(resource: T | null, label: string): T {
   if (!resource) throw new Error(`Could not create WebGL ${label}`);
   return resource;
-}
-
-/** @internal Shared with the glass compositor. */
-export function prepareBlurredScene(
-  gl: WebGL2RenderingContext,
-  r: GlResources,
-  input: WebglGlassDrawInput,
-  sceneW: number,
-  sceneH: number,
-  blurRadiusPx: number,
-  pixelRatio: number,
-): void {
-  const startedAt = glassNow();
-  // Upload the raw scene source.
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, r.sourceTexture);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, input.scene);
-
-  // (Re)allocate the ping/pong scene framebuffers when the size changes.
-  if (r.fboWidth !== sceneW || r.fboHeight !== sceneH) {
-    for (const texture of [r.pingTexture, r.pongTexture]) {
-      gl.bindTexture(gl.TEXTURE_2D, texture);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, sceneW, sceneH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-    }
-    r.fboWidth = sceneW;
-    r.fboHeight = sceneH;
-  }
-
-  const fit = input.fit ?? (isImageElement(input.scene) ? "cover" : "fill");
-  // Match the CPU path's drawCoverImage bleed: blur (CSS) * pixelRatio.
-  const fitTransform = computeFitTransform(
-    fit,
-    sceneSourceSize(input.scene),
-    sceneW,
-    sceneH,
-    Math.max(0, input.lens.blur) * pixelRatio,
-  );
-
-  gl.useProgram(r.blurProgram);
-  gl.bindVertexArray(r.vao);
-  gl.disable(gl.BLEND);
-
-  // Pass 0: fit-blit the source into the scene-sized ping buffer.
-  runBlurPass(gl, r, {
-    sourceTexture: r.sourceTexture,
-    targetFbo: r.pingFbo,
-    width: sceneW,
-    height: sceneH,
-    uvScale: fitTransform.uvScale,
-    uvOffset: fitTransform.uvOffset,
-    direction: [0, 0],
-    kernel: COPY_KERNEL,
-  });
-
-  if (blurRadiusPx > 0) {
-    const kernel = gaussianBlurKernel(blurRadiusPx);
-    // Pass 1: horizontal blur ping -> pong.
-    runBlurPass(gl, r, {
-      sourceTexture: r.pingTexture,
-      targetFbo: r.pongFbo,
-      width: sceneW,
-      height: sceneH,
-      uvScale: [1, 1],
-      uvOffset: [0, 0],
-      direction: [kernel.stride / sceneW, 0],
-      kernel,
-    });
-    // Pass 2: vertical blur pong -> ping (blurred scene ends in ping).
-    runBlurPass(gl, r, {
-      sourceTexture: r.pongTexture,
-      targetFbo: r.pingFbo,
-      width: sceneW,
-      height: sceneH,
-      uvScale: [1, 1],
-      uvOffset: [0, 0],
-      direction: [0, kernel.stride / sceneH],
-      kernel,
-    });
-  }
-  addGlassStageTime("blur", glassNow() - startedAt);
-}
-
-interface BlurPass {
-  sourceTexture: WebGLTexture;
-  targetFbo: WebGLFramebuffer;
-  width: number;
-  height: number;
-  uvScale: [number, number];
-  uvOffset: [number, number];
-  direction: [number, number];
-  kernel: GaussianBlurKernel;
-}
-
-function runBlurPass(gl: WebGL2RenderingContext, r: GlResources, pass: BlurPass): void {
-  gl.bindFramebuffer(gl.FRAMEBUFFER, pass.targetFbo);
-  gl.viewport(0, 0, pass.width, pass.height);
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, pass.sourceTexture);
-  gl.uniform1i(r.blurUniforms.source, 0);
-  gl.uniform2f(r.blurUniforms.uvScale, pass.uvScale[0], pass.uvScale[1]);
-  gl.uniform2f(r.blurUniforms.uvOffset, pass.uvOffset[0], pass.uvOffset[1]);
-  gl.uniform2f(r.blurUniforms.direction, pass.direction[0], pass.direction[1]);
-  gl.uniform1fv(r.blurUniforms.kernel, Float32Array.from(pass.kernel.weights));
-  gl.uniform1i(r.blurUniforms.taps, pass.kernel.taps);
-  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 
 /** @internal Shared with the glass compositor. */
@@ -642,10 +486,10 @@ export function uploadMapTexture(gl: WebGL2RenderingContext, texture: WebGLTextu
 
 /**
  * @internal Shared with the glass compositor, which passes pooled map
- * textures instead of the per-renderer `r.mapTexture`, and an origin
- * (`originX`, `originY`: GL window coordinates, y up, device pixels) so many
- * instances can be drawn into separate regions of one canvas. The pass fills
- * exactly that `outW` × `outH` region and nothing outside it.
+ * textures instead of the per-renderer `r.mapTexture`, and an origin so many
+ * instances can be drawn into separate regions of one canvas (see
+ * `GlassPassTarget`). The pass fills exactly that `outW` × `outH` region and
+ * nothing outside it.
  */
 export function drawGlassPass(
   gl: WebGL2RenderingContext,
@@ -654,11 +498,11 @@ export function drawGlassPass(
   viewport: WebglGlassViewport,
   outW: number,
   outH: number,
-  mapTexture: WebGLTexture = r.mapTexture,
-  originX = 0,
-  originY = 0,
+  target: GlassPassTarget = {},
 ): void {
   const startedAt = glassNow();
+  const originX = target.originX ?? 0;
+  const originY = target.originY ?? 0;
   const lens = input.lens;
   const geometry = input.geometry;
   const strength = input.strength ?? CANVAS_STRENGTH;
@@ -682,10 +526,10 @@ export function drawGlassPass(
   gl.bindVertexArray(r.vao);
 
   gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D, r.pingTexture);
+  gl.bindTexture(gl.TEXTURE_2D, target.sceneTexture ?? r.scene.texture);
   gl.uniform1i(r.glassUniforms.scene, 0);
   gl.activeTexture(gl.TEXTURE1);
-  gl.bindTexture(gl.TEXTURE_2D, mapTexture);
+  gl.bindTexture(gl.TEXTURE_2D, target.mapTexture ?? r.mapTexture);
   gl.uniform1i(r.glassUniforms.map, 1);
 
   gl.uniform2f(r.glassUniforms.sceneSize, Math.max(1e-6, input.sceneWidth), Math.max(1e-6, input.sceneHeight));
@@ -760,42 +604,6 @@ export function drawGlassPass(
 
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   addGlassStageTime("glass", glassNow() - startedAt);
-}
-
-function computeFitTransform(
-  fit: "cover" | "fill",
-  source: { width: number; height: number },
-  sceneW: number,
-  sceneH: number,
-  bleedPx: number,
-): { uvScale: [number, number]; uvOffset: [number, number] } {
-  if (fit === "fill" || source.width <= 0 || source.height <= 0) {
-    return { uvScale: [1, 1], uvOffset: [0, 0] };
-  }
-  // Same cover math as the CPU path's drawCoverImage (bleed * 4 oversize).
-  const scale = Math.max(
-    (sceneW + bleedPx * 4) / source.width,
-    (sceneH + bleedPx * 4) / source.height,
-  );
-  const drawW = source.width * scale;
-  const drawH = source.height * scale;
-  const offsetX = (sceneW - drawW) / 2;
-  const offsetY = (sceneH - drawH) / 2;
-  return {
-    uvScale: [sceneW / drawW, sceneH / drawH],
-    uvOffset: [-offsetX / drawW, -offsetY / drawH],
-  };
-}
-
-function sceneSourceSize(scene: WebglGlassSceneSource): { width: number; height: number } {
-  if (isImageElement(scene)) {
-    return { width: scene.naturalWidth, height: scene.naturalHeight };
-  }
-  return { width: scene.width, height: scene.height };
-}
-
-function isImageElement(scene: WebglGlassSceneSource): scene is HTMLImageElement {
-  return typeof HTMLImageElement !== "undefined" && scene instanceof HTMLImageElement;
 }
 
 /** @internal Shared with the glass compositor. */
