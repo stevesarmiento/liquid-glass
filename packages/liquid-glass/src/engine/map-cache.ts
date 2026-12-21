@@ -41,6 +41,7 @@ const stats = {
   hits: 0,
   misses: 0,
   generated: 0,
+  generatedMs: 0,
   evicted: 0,
 };
 
@@ -77,7 +78,9 @@ export function getCachedDisplacementMap(
 
   stats.misses += 1;
   stats.generated += 1;
+  const startedAt = typeof performance !== "undefined" ? performance.now() : 0;
   const map = engine.generateDisplacementMap(normalized);
+  if (typeof performance !== "undefined") stats.generatedMs += performance.now() - startedAt;
   const bytes = map.rgba.byteLength;
   cache.entries.set(key, { map, bytes });
   cache.bytes += bytes;
@@ -110,6 +113,8 @@ export interface DisplacementMapCacheStats {
   hits: number;
   misses: number;
   generated: number;
+  /** Main-thread time spent in `generateDisplacementMap` for those misses, in ms. */
+  generatedMs: number;
   evicted: number;
 }
 
@@ -124,5 +129,6 @@ export function clearDisplacementMapCache(): void {
   stats.hits = 0;
   stats.misses = 0;
   stats.generated = 0;
+  stats.generatedMs = 0;
   stats.evicted = 0;
 }

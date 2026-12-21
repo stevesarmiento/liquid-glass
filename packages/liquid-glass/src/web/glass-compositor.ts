@@ -1,5 +1,13 @@
 import type { DisplacementMap } from "../engine/types";
-import { countBlurCache, countGlassDraw, glassWebglContextCreated, glassWebglContextDestroyed , glassWebglContextLost } from "./perf-stats";
+import {
+  addGlassStageTime,
+  countBlurCache,
+  countGlassDraw,
+  glassNow,
+  glassWebglContextCreated,
+  glassWebglContextDestroyed,
+  glassWebglContextLost,
+} from "./perf-stats";
 import {
   clampPixelRatio,
   createLinearMapTexture,
@@ -262,6 +270,7 @@ export function createGlassCompositor(
     // is false). The glass pass rendered into viewport (0,0,outW,outH) — the
     // BOTTOM-LEFT of the GL buffer — which in 2D image coordinates (top-left
     // origin) is the rect at y = glCanvas.height - outH.
+    const blitStartedAt = glassNow();
     const target = record.target.canvas;
     if (target.width !== outW || target.height !== outH) {
       target.width = outW;
@@ -270,6 +279,7 @@ export function createGlassCompositor(
       targetCtx.clearRect(0, 0, outW, outH);
     }
     targetCtx.drawImage(glCanvas, 0, glCanvas.height - outH, outW, outH, 0, 0, outW, outH);
+    addGlassStageTime("blit", glassNow() - blitStartedAt);
     return true;
   }
 

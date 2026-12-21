@@ -53,6 +53,9 @@
     "build": "tsup && node scripts/build-css.mjs",
     "dev": "tsup --watch",
     "test": "vitest run",
+    "test:browser": "vitest run --config vitest.browser.config.ts",
+    "bench:browser": "vitest run --config vitest.bench.config.ts",
+    "bench:engine": "bun run scripts/bench-engine.ts",
     "typecheck": "tsc --noEmit",
     "build:wasm": "wasm-pack build ../../crates/core --target web --out-dir ../../packages/liquid-glass/wasm --out-name liquid_glass_core",
     "test:wasm": "wasm-pack test --node ../../crates/core"
@@ -68,7 +71,9 @@
   "devDependencies": {
     "@types/react": "^19.1.8",
     "@types/react-dom": "^19.1.6",
+    "@vitest/browser": "3.2.6",
     "jsdom": "^26.1.0",
+    "playwright": "^1.66.1",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "tsup": "^8.5.0",

@@ -2,8 +2,10 @@ import { clampLensScales, clampMergedScales } from "../engine/map-slope";
 import { MERGED_ALPHA_DISTANCE_RANGE } from "../engine/merged";
 import type { DisplacementMap, LensParams } from "../engine/types";
 import {
+  addGlassStageTime,
   countBlurCache,
   countGlassDraw,
+  glassNow,
   glassWebglContextCreated,
   glassWebglContextDestroyed,
   glassWebglContextLost,
@@ -659,6 +661,7 @@ export function prepareBlurredScene(
   blurRadiusPx: number,
   pixelRatio: number,
 ): void {
+  const startedAt = glassNow();
   // Upload the raw scene source.
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, r.sourceTexture);
@@ -727,6 +730,7 @@ export function prepareBlurredScene(
       kernel,
     });
   }
+  addGlassStageTime("blur", glassNow() - startedAt);
 }
 
 interface BlurPass {
@@ -786,6 +790,7 @@ export function drawGlassPass(
   outH: number,
   mapTexture: WebGLTexture = r.mapTexture,
 ): void {
+  const startedAt = glassNow();
   const lens = input.lens;
   const geometry = input.geometry;
   const strength = input.strength ?? CANVAS_STRENGTH;
@@ -885,6 +890,7 @@ export function drawGlassPass(
   gl.uniform1f(r.glassUniforms.shadowBlur, chrome?.shadowBlur ?? 0);
 
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  addGlassStageTime("glass", glassNow() - startedAt);
 }
 
 function computeFitTransform(

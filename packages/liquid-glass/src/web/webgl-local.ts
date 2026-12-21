@@ -3,6 +3,7 @@ import { normalizeLensParams } from "../engine/defaults";
 import { getCachedDisplacementMap } from "../engine/map-cache";
 import type { LensParams, LiquidGlassEngine } from "../engine/types";
 import type { GlassCanvasSource } from "./local-canvas";
+import { addGlassStageTime, glassNow } from "./perf-stats";
 import { CANVAS_STRENGTH, resizeCanvas } from "./render-utils";
 import type { WebglGlassDrawInput, WebglGlassRenderer } from "./webgl-renderer";
 
@@ -89,6 +90,7 @@ export function buildLocalGlassDrawInput(spec: LocalGlassDrawSpec): LocalGlassDr
   const sceneUnchanged = contentKey !== null && lastSceneContent.get(spec.sceneCanvas) === contentKey;
 
   if (!sceneUnchanged) {
+    const sourceStartedAt = glassNow();
     resizeCanvas(spec.sceneCanvas, sceneWidth, sceneHeight);
     sceneCtx.clearRect(0, 0, sceneWidth, sceneHeight);
     sceneCtx.save();
@@ -115,6 +117,7 @@ export function buildLocalGlassDrawInput(spec: LocalGlassDrawSpec): LocalGlassDr
     sceneCtx.restore();
     if (contentKey !== null) lastSceneContent.set(spec.sceneCanvas, contentKey);
     else lastSceneContent.delete(spec.sceneCanvas);
+    addGlassStageTime("source", glassNow() - sourceStartedAt);
   }
 
   const mapLens = spec.mapLens ? normalizeLensParams(spec.mapLens) : lens;
