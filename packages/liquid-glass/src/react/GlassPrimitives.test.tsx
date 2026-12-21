@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDisplacementMapCache, getDisplacementMapCacheStats } from "../engine/map-cache";
 import { resetSharedGlassCompositorForTests } from "../render/compositor";
 import { clearMapUrlCache } from "../render/svg/map-url-cache";
+import { getGlassPerfSnapshot, resetGlassPerfCounters } from "../scene/perf-stats";
 import { createStubGl } from "../render/webgl/test-stub-gl";
 import { GlassNode } from "./GlassNode";
 import { GlassSurface } from "./GlassSurface";
@@ -304,15 +305,15 @@ describe("glass React primitives", () => {
     act(() => root.unmount());
   });
 
-  it("two webgl-backed GlassNodes share ONE WebGL2 context via the compositor", () => {
+  /** Safari UA + a stub WebGL2 context, so GlassNode takes the compositor path. */
+  function installWebglStub() {
     resetSharedGlassCompositorForTests();
-    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Safari/605.1.15 Version/17.0");
     // Re-mock getContext: hand out the GL stub for webgl2 (the compositor's
     // detached canvas) and keep the 2D-ish mock for everything else (scratch
     // scenes + blit targets).
     vi.restoreAllMocks();
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Safari/605.1.15 Version/17.0");
-    const { gl } = createStubGl();
+    const { gl, calls } = createStubGl();
     installCanvasMocks();
     const get2d = HTMLCanvasElement.prototype.getContext as ReturnType<typeof vi.fn>;
     const baseImpl = get2d.getMockImplementation()!;
@@ -324,29 +325,37 @@ describe("glass React primitives", () => {
       if (type === "webgl2") return gl as never;
       return baseImpl.call(this, type, ...rest);
     });
+    return { calls, getContextSpy };
+  }
 
+  function webglNodes(count: number, version = "v1") {
+    return (
+      <>
+        {Array.from({ length: count }, (_, index) => (
+          <GlassNode
+            engineMode="ts"
+            key={index}
+            lens={{ width: 32, height: 20, radius: 8, mapSize: 16 }}
+            lensX={4}
+            lensY={4}
+            sourceHeight={40}
+            sourceWidth={80}
+            drawSource={({ ctx }) => ctx.fillRect(0, 0, 80, 40)}
+            sourceVersion={`node-${index}-${version}`}
+          />
+        ))}
+      </>
+    );
+  }
+
+  it("two webgl-backed GlassNodes share ONE WebGL2 context via the compositor", () => {
+    const { getContextSpy } = installWebglStub();
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
 
     act(() => {
-      root.render(
-        <>
-          {[0, 1].map((index) => (
-            <GlassNode
-              engineMode="ts"
-              key={index}
-              lens={{ width: 32, height: 20, radius: 8, mapSize: 16 }}
-              lensX={4}
-              lensY={4}
-              sourceHeight={40}
-              sourceWidth={80}
-              drawSource={({ ctx }) => ctx.fillRect(0, 0, 80, 40)}
-              sourceVersion={`node-${index}`}
-            />
-          ))}
-        </>,
-      );
+      root.render(webglNodes(2));
     });
 
     // Two glass canvases in the DOM, but exactly ONE webgl2 context request.
@@ -354,6 +363,65 @@ describe("glass React primitives", () => {
     const webgl2Requests = getContextSpy.mock.calls.filter(([type]) => type === "webgl2");
     expect(webgl2Requests.length).toBe(1);
     act(() => root.unmount());
+  });
+
+  it("every GlassNode in one React commit is drawn in ONE compositor flush", async () => {
+    installWebglStub();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    resetGlassPerfCounters();
+
+    await act(async () => {
+      root.render(webglNodes(5));
+    });
+    expect(host.querySelectorAll("canvas").length).toBe(5);
+    // Mounting is two commits today (the engine-ready bump redraws once), and
+    // each commit is one flush that carries all five nodes — never five
+    // flushes of one.
+    const mounted = getGlassPerfSnapshot().compositor;
+    expect(mounted.flushes).toBeGreaterThanOrEqual(1);
+    expect(mounted.flushes).toBeLessThanOrEqual(2);
+    expect(mounted.instances).toBe(mounted.flushes * 5);
+    // Each node's canvas was sized by the flush (32x20 lens at the test DPR).
+    for (const canvas of host.querySelectorAll("canvas")) {
+      expect(canvas.width).toBeGreaterThanOrEqual(32);
+      expect(canvas.height).toBeGreaterThanOrEqual(20);
+    }
+
+    // A commit that changes every node is exactly one flush.
+    resetGlassPerfCounters();
+    await act(async () => {
+      root.render(webglNodes(5, "v2"));
+    });
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 5 });
+
+    // An unchanged commit queues nothing.
+    await act(async () => {
+      root.render(webglNodes(5, "v2"));
+    });
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 5 });
+    act(() => root.unmount());
+  });
+
+  it("GlassNodes unmounted before the flush are never drawn", async () => {
+    const { calls } = installWebglStub();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    resetGlassPerfCounters();
+
+    // Mount and unmount inside one task: the queued draws are dropped.
+    act(() => {
+      root.render(webglNodes(3));
+    });
+    act(() => root.unmount());
+    const drawsBefore = calls.filter((name) => name === "drawArrays").length;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(calls.filter((name) => name === "drawArrays").length).toBe(drawsBefore);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 0, instances: 0 });
   });
 
   it("GlassNode skips redraws when sourceVersion is stable across new drawSource closures", () => {

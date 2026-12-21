@@ -1,13 +1,18 @@
 import type { DisplacementMap } from "../engine/types";
 import {
+  addGlassGpuTime,
   addGlassStageTime,
   countBlurCache,
+  countCompositorFlush,
   countGlassDraw,
   glassNow,
   glassWebglContextCreated,
   glassWebglContextDestroyed,
   glassWebglContextLost,
+  setGlassGpuTimingSupported,
 } from "../scene/perf-stats";
+import { createCanvasSizer, packShelves } from "./atlas-pack";
+import type { WebglGlassDrawInput, WebglGlassViewport } from "./contract";
 import {
   clampPixelRatio,
   createLinearMapTexture,
@@ -20,7 +25,6 @@ import {
   safeGetLoseContextExtension,
   uploadMapTexture,
   type GlResources,
-  type WebglGlassDrawInput,
 } from "./webgl/renderer";
 
 /**
@@ -29,16 +33,27 @@ import {
  *
  * Browsers cap live WebGL contexts (~8–16; Safari ~8); a screen with ten
  * always-on glass buttons used to allocate ten. The compositor holds a single
- * detached offscreen canvas + GL context, renders each registered instance's
- * glass pass there, and blits the result into the instance's own VISIBLE
- * canvas with `ctx2d.drawImage`. Per-node canvases keep DOM stacking, scroll
- * sync, ancestor transforms, and `border-radius` clipping working untouched —
- * a fullscreen overlay canvas could not interleave with the existing z-layers
- * and portals.
+ * detached GL canvas, renders each registered instance's glass pass there,
+ * and copies the result into the instance's own VISIBLE 2D canvas. Per-node
+ * canvases keep DOM stacking, scroll sync, ancestor transforms, and
+ * `border-radius` clipping working untouched — a fullscreen overlay canvas
+ * could not interleave with the existing z-layers and portals.
  *
- * Rendering is synchronous inside `update()` — the same timing as the old
- * per-instance renderers (React effect commit = one draw), and it keeps the
- * draw→blit pair in one task, which `preserveDrawingBuffer: false` requires.
+ * Draws are BATCHED. `update()` only records the input and marks the
+ * instance dirty; one flush, in a microtask at the end of the current task,
+ * draws every dirty instance into its own rectangle of the shared canvas and
+ * only then copies each rectangle out. Alternating "draw one, copy one" made
+ * the browser finish and resolve the GL drawing buffer once per instance;
+ * with all the GL work first, the canvas is resolved once and every copy
+ * reads the same finished image (about half the per-frame cost at 12+
+ * instances in both Chrome and WebKit — see the compositor benchmark). The
+ * microtask keeps the pixels in the same frame as the code that asked for
+ * them (a React commit, a rAF tick), and keeps draw→copy in one task, which
+ * `preserveDrawingBuffer: false` requires. Call `flush()` to draw sooner.
+ *
+ * Copying from one `transferToImageBitmap()` snapshot instead was measured
+ * and rejected: it adds a fixed ~0.85 ms per flush in Chrome and is never
+ * faster than the direct copy once frames are a task apart.
  *
  * Resource sharing:
  * - one program pair / VAO / quad / blur FBOs for the whole page;
@@ -50,9 +65,8 @@ import {
  *
  * Context loss: per-node canvases retain their last blitted pixels (no blank
  * flash). On restore the compositor rebuilds resources and re-renders every
- * instance from its stored input — an improvement over the old per-node
- * behavior, which treated any loss as permanent. Repeated losses (>2 / 30s)
- * or a failed rebuild fan out `onFallback` so nodes drop to the CPU path.
+ * instance from its stored input. Repeated losses (>2 / 30s) or a failed
+ * rebuild fan out `onFallback` so nodes drop to the CPU path.
  */
 
 /** Largest backing size the shared canvas will grow to, per axis. */
@@ -62,6 +76,20 @@ const MAX_MAP_TEXTURES = 32;
 /** More context losses than this within LOSS_WINDOW_MS = permanent failure. */
 const MAX_LOSSES = 2;
 const LOSS_WINDOW_MS = 30_000;
+/** GPU timer queries waiting for their result; more than this and new ones are skipped. */
+const MAX_PENDING_GPU_QUERIES = 8;
+
+/** `EXT_disjoint_timer_query_webgl2` enums, in case the extension object omits them. */
+const TIME_ELAPSED_EXT = 0x88bf;
+const GPU_DISJOINT_EXT = 0x8fbb;
+
+type SharedCanvas = HTMLCanvasElement | OffscreenCanvas;
+
+/** The parts of `EXT_disjoint_timer_query_webgl2` the compositor reads. */
+interface GpuTimerExtension {
+  TIME_ELAPSED_EXT?: number;
+  GPU_DISJOINT_EXT?: number;
+}
 
 export interface GlassCompositorTarget {
   /** Visible canvas the rendered glass is blitted into (gets a 2D context). */
@@ -72,12 +100,15 @@ export interface GlassCompositorTarget {
 
 export interface GlassCompositorInstance {
   /**
-   * Renders `input` through the shared context and blits into the target
-   * canvas, synchronously. Returns false when the compositor cannot render
-   * (lost/failed context) — fall back to the CPU canvas path.
+   * Queues `input` to be rendered through the shared context and blitted
+   * into the target canvas by the next flush (a microtask at the end of the
+   * current task, or `compositor.flush()`); several calls before that flush
+   * draw once, with the last input. Returns false when the compositor cannot
+   * render it (lost/failed context, oversized output, no 2D target context)
+   * — fall back to the CPU canvas path.
    */
   update(input: WebglGlassDrawInput): boolean;
-  /** Re-renders the last input, if any (used after restores). */
+  /** Queues a re-render of the last input, if any (used after restores). */
   invalidate(): boolean;
   destroy(): void;
 }
@@ -86,6 +117,12 @@ export interface GlassCompositor {
   isAvailable(): boolean;
   register(target: GlassCompositorTarget): GlassCompositorInstance;
   readonly instanceCount: number;
+  /**
+   * Draws every queued instance now. Runs by itself in a microtask after
+   * `update()`; call it only when the pixels are needed before the current
+   * task ends.
+   */
+  flush(): void;
   /** @internal */
   destroy(): void;
 }
@@ -95,40 +132,103 @@ interface InstanceRecord {
   target: GlassCompositorTarget;
   lastInput: WebglGlassDrawInput | null;
   destroyed: boolean;
+  /** The target canvas's 2D context, looked up once. */
+  context: CanvasRenderingContext2D | null;
+  /** Whether `context` is known to be in "copy" compositing (reset by a canvas resize). */
+  copyMode: boolean;
+}
+
+/** One instance's draw, resolved to device pixels. */
+interface Job {
+  record: InstanceRecord;
+  input: WebglGlassDrawInput;
+  context: CanvasRenderingContext2D;
+  pixelRatio: number;
+  sceneW: number;
+  sceneH: number;
+  viewport: WebglGlassViewport;
+  outW: number;
+  outH: number;
 }
 
 export interface CreateGlassCompositorOptions {
-  /** Test seam: the canvas to create the shared GL context on. */
-  canvas?: HTMLCanvasElement;
+  /**
+   * The canvas to create the shared GL context on. Defaults to an
+   * `OffscreenCanvas` where the browser can give one a WebGL2 context
+   * (measurably cheaper to copy large surfaces from), else a detached
+   * `<canvas>`. Also the test seam.
+   */
+  canvas?: HTMLCanvasElement | OffscreenCanvas;
+}
+
+let gpuTimingEnabled = false;
+
+/**
+ * Opt in to GPU timer queries around compositor flushes (reported as
+ * `gpu` in the perf snapshot). Off by default: the queries are cheap but not
+ * free, and only some browsers expose `EXT_disjoint_timer_query_webgl2`.
+ */
+export function setGlassGpuTimingEnabled(enabled: boolean): void {
+  gpuTimingEnabled = enabled;
+}
+
+function createSharedCanvas(): { canvas: SharedCanvas; gl: WebGL2RenderingContext } | null {
+  if (typeof OffscreenCanvas !== "undefined") {
+    try {
+      const offscreen = new OffscreenCanvas(1, 1);
+      const gl = getWebgl2Context(offscreen);
+      if (gl) return { canvas: offscreen, gl };
+    } catch {
+      // OffscreenCanvas without WebGL2 (older WebKit): use a DOM canvas.
+    }
+  }
+  if (typeof document === "undefined") return null;
+  const canvas = document.createElement("canvas");
+  const gl = getWebgl2Context(canvas);
+  return gl ? { canvas, gl } : null;
 }
 
 /** @internal Exported for tests; consumers use getSharedGlassCompositor. */
 export function createGlassCompositor(
   options: CreateGlassCompositorOptions = {},
 ): GlassCompositor | null {
-  if (typeof document === "undefined") return null;
-  const glCanvas = options.canvas ?? document.createElement("canvas");
-  const maybeGl = getWebgl2Context(glCanvas);
-  if (!maybeGl) return null;
-  // Non-null rebind so hoisted function declarations below see the narrowed type.
-  const gl: WebGL2RenderingContext = maybeGl;
-
+  let shared: { canvas: SharedCanvas; gl: WebGL2RenderingContext } | null;
+  if (options.canvas) {
+    const provided = getWebgl2Context(options.canvas);
+    shared = provided ? { canvas: options.canvas, gl: provided } : null;
+  } else {
+    shared = createSharedCanvas();
+  }
+  if (!shared) return null;
+  // Non-null rebinds so hoisted function declarations below see the narrowed types.
+  const glCanvas: SharedCanvas = shared.canvas;
+  const gl: WebGL2RenderingContext = shared.gl;
   let resources: GlResources | null = null;
   let contextLost = false;
   let failed = false;
   let destroyed = false;
   let nextInstanceId = 1;
   const instances = new Set<InstanceRecord>();
+  /** Instances waiting for the next flush, in the order they first asked. */
+  const dirty = new Set<InstanceRecord>();
+  let flushScheduled = false;
+  let flushing = false;
   const lossTimestamps: number[] = [];
   const loseContextExt = safeGetLoseContextExtension(gl);
+  const sizer = createCanvasSizer(MAX_SHARED_CANVAS_SIZE);
 
   // Pooled map textures, keyed by DisplacementMap identity. Insertion order
   // doubles as LRU order (delete + re-set on hit).
   let mapTextures = new Map<DisplacementMap, WebGLTexture>();
 
+  // GPU timer queries (opt-in). `timerExt` is undefined until first probed.
+  let timerExt: GpuTimerExtension | null | undefined;
+  let pendingQueries: WebGLQuery[] = [];
+
   const failPermanently = () => {
     if (failed) return;
     failed = true;
+    dirty.clear();
     for (const record of instances) record.target.onFallback?.();
   };
 
@@ -138,6 +238,9 @@ export function createGlassCompositor(
     glassWebglContextLost();
     resources = null;
     mapTextures = new Map();
+    // Queries belong to the lost context.
+    pendingQueries = [];
+    timerExt = undefined;
     const now = Date.now();
     lossTimestamps.push(now);
     while (lossTimestamps.length > 0 && now - lossTimestamps[0] > LOSS_WINDOW_MS) {
@@ -159,8 +262,9 @@ export function createGlassCompositor(
     // Re-render every instance from its stored input; per-node canvases kept
     // their last pixels through the loss, so this just refreshes them.
     for (const record of instances) {
-      if (record.lastInput) renderInstance(record, record.lastInput);
+      if (record.lastInput) dirty.add(record);
     }
+    flush();
   };
 
   glCanvas.addEventListener("webglcontextlost", onContextLost, false);
@@ -202,16 +306,22 @@ export function createGlassCompositor(
     return texture;
   }
 
-  function renderInstance(record: InstanceRecord, input: WebglGlassDrawInput): boolean {
-    if (destroyed || failed || contextLost || !resources || record.destroyed) return false;
+  function isLost(): boolean {
+    if (contextLost) return true;
     if (typeof gl.isContextLost === "function" && gl.isContextLost()) {
       contextLost = true;
-      return false;
+      return true;
     }
-    const r = resources;
+    return false;
+  }
+
+  /**
+   * Resolves an instance's input to device pixels. Null when it can never be
+   * drawn here (output larger than the shared canvas may grow, or the target
+   * has no 2D context).
+   */
+  function planJob(record: InstanceRecord, input: WebglGlassDrawInput): Job | null {
     const pixelRatio = clampPixelRatio(input.pixelRatio ?? defaultPixelRatio());
-    const sceneW = Math.max(1, Math.round(input.sceneWidth * pixelRatio));
-    const sceneH = Math.max(1, Math.round(input.sceneHeight * pixelRatio));
     const viewport = input.viewport ?? {
       left: 0,
       top: 0,
@@ -220,18 +330,87 @@ export function createGlassCompositor(
     };
     const outW = Math.max(1, Math.round(viewport.width * pixelRatio));
     const outH = Math.max(1, Math.round(viewport.height * pixelRatio));
-    if (outW > MAX_SHARED_CANVAS_SIZE || outH > MAX_SHARED_CANVAS_SIZE) return false;
+    if (outW > MAX_SHARED_CANVAS_SIZE || outH > MAX_SHARED_CANVAS_SIZE) return null;
+    record.context ??= record.target.canvas.getContext("2d");
+    if (!record.context) return null;
+    return {
+      record,
+      input,
+      context: record.context,
+      pixelRatio,
+      sceneW: Math.max(1, Math.round(input.sceneWidth * pixelRatio)),
+      sceneH: Math.max(1, Math.round(input.sceneHeight * pixelRatio)),
+      viewport,
+      outW,
+      outH,
+    };
+  }
 
-    const targetCtx = record.target.canvas.getContext("2d");
-    if (!targetCtx) return false;
+  function scheduleFlush(): void {
+    if (flushScheduled) return;
+    flushScheduled = true;
+    const run = () => {
+      // A manual flush() may already have drawn everything.
+      if (flushScheduled) flush();
+    };
+    if (typeof queueMicrotask === "function") queueMicrotask(run);
+    else void Promise.resolve().then(run);
+  }
 
-    // Grow-only shared backing canvas. Growing clears the buffer, which is
-    // fine — we draw immediately after.
-    if (glCanvas.width < outW || glCanvas.height < outH) {
-      glCanvas.width = Math.max(glCanvas.width, outW);
-      glCanvas.height = Math.max(glCanvas.height, outH);
+  /** Reads back any finished GPU timer queries (results arrive a task or more later). */
+  function collectGpuTimings(): void {
+    if (pendingQueries.length === 0 || !timerExt) return;
+    const disjoint = gl.getParameter(timerExt.GPU_DISJOINT_EXT ?? GPU_DISJOINT_EXT) as boolean;
+    const stillPending: WebGLQuery[] = [];
+    for (const query of pendingQueries) {
+      if (disjoint) {
+        // The GPU was interrupted: these measurements are meaningless.
+        gl.deleteQuery(query);
+        continue;
+      }
+      if (gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE)) {
+        const nanoseconds = gl.getQueryParameter(query, gl.QUERY_RESULT) as number;
+        addGlassGpuTime(nanoseconds / 1e6);
+        gl.deleteQuery(query);
+      } else {
+        stillPending.push(query);
+      }
     }
+    pendingQueries = stillPending;
+  }
 
+  /** Starts a timer query for this flush; null when timing is off or unavailable. */
+  function beginGpuTiming(): { query: WebGLQuery; target: number } | null {
+    if (!gpuTimingEnabled) return null;
+    if (timerExt === undefined) {
+      let ext: GpuTimerExtension | null = null;
+      try {
+        ext =
+          (gl.getExtension?.("EXT_disjoint_timer_query_webgl2") as GpuTimerExtension | null) ?? null;
+      } catch {
+        ext = null;
+      }
+      const usable =
+        ext !== null &&
+        typeof gl.createQuery === "function" &&
+        typeof gl.beginQuery === "function" &&
+        typeof gl.endQuery === "function";
+      timerExt = usable ? ext : null;
+      setGlassGpuTimingSupported(usable);
+    }
+    if (!timerExt) return null;
+    collectGpuTimings();
+    if (pendingQueries.length >= MAX_PENDING_GPU_QUERIES) return null;
+    const query = gl.createQuery();
+    if (!query) return null;
+    const target = timerExt.TIME_ELAPSED_EXT ?? TIME_ELAPSED_EXT;
+    gl.beginQuery(target, query);
+    return { query, target };
+  }
+
+  /** Draws one job into its rectangle of the shared canvas. */
+  function drawJob(r: GlResources, job: Job, x: number, yTop: number): void {
+    const { record, input, pixelRatio, sceneW, sceneH } = job;
     // Blurred-scene cache, instance-scoped: the shared ping texture holds one
     // blurred scene at a time, so the key carries the instance id. The common
     // case — one instance animating across consecutive frames — still hits.
@@ -251,35 +430,138 @@ export function createGlassCompositor(
       r.cache.sceneHeight = sceneH;
       r.cache.blurRadiusPx = blurRadiusPx;
     }
+    // GL window coordinates run bottom-up; the layout is top-down.
+    const originY = glCanvas.height - yTop - job.outH;
+    drawGlassPass(gl, r, input, job.viewport, job.outW, job.outH, getMapTexture(input.map), x, originY);
+  }
 
-    drawGlassPass(gl, r, input, viewport, outW, outH, getMapTexture(input.map));
-    countGlassDraw("webgl");
-
-    // Mid-frame loss check BEFORE touching the visible canvas: if the
-    // context died between the entry guard and here, the GL draw silently
-    // no-oped and the shared canvas holds garbage. Clearing + blitting it
-    // would blank the node's pill while returning "success" — the node would
-    // sit black with no fallback. Returning false keeps the previous pixels
-    // and routes the caller to the CPU path.
-    if (typeof gl.isContextLost === "function" && gl.isContextLost()) {
-      contextLost = true;
-      return false;
+  /** Copies each drawn rectangle into its instance's visible canvas. Runs after ALL the chunk's GL draws. */
+  function blit(placed: ReadonlyArray<{ job: Job; x: number; y: number }>): void {
+    const startedAt = glassNow();
+    // Every GL draw of this chunk is already issued, so the canvas does not
+    // change between these copies and the browser resolves it once.
+    const source = glCanvas as CanvasImageSource;
+    for (const { job, x, y } of placed) {
+      const { record, context, outW, outH } = job;
+      const target = record.target.canvas;
+      if (target.width !== outW || target.height !== outH) {
+        target.width = outW;
+        target.height = outH;
+        // Resizing resets the 2D context state back to "source-over".
+        record.copyMode = false;
+      }
+      // "copy" replaces the canvas with the source rectangle, so there is
+      // nothing to clear first.
+      if (!record.copyMode) {
+        context.globalCompositeOperation = "copy";
+        record.copyMode = true;
+      }
+      context.drawImage(source, x, y, outW, outH, 0, 0, outW, outH);
     }
+    addGlassStageTime("blit", glassNow() - startedAt);
+  }
 
-    // Blit into the node's visible canvas, same task (preserveDrawingBuffer
-    // is false). The glass pass rendered into viewport (0,0,outW,outH) — the
-    // BOTTOM-LEFT of the GL buffer — which in 2D image coordinates (top-left
-    // origin) is the rect at y = glCanvas.height - outH.
-    const blitStartedAt = glassNow();
-    const target = record.target.canvas;
-    if (target.width !== outW || target.height !== outH) {
-      target.width = outW;
-      target.height = outH;
-    } else {
-      targetCtx.clearRect(0, 0, outW, outH);
+  function flush(): void {
+    flushScheduled = false;
+    // A flush never nests (onFallback handlers may call back into update()).
+    if (flushing || dirty.size === 0) return;
+    if (destroyed || failed) {
+      dirty.clear();
+      return;
     }
-    targetCtx.drawImage(glCanvas, 0, glCanvas.height - outH, outW, outH, 0, 0, outW, outH);
-    addGlassStageTime("blit", glassNow() - blitStartedAt);
+    // While the context is lost nothing can be drawn; the restore handler
+    // re-renders every instance from its stored input.
+    if (isLost() || !resources) {
+      dirty.clear();
+      return;
+    }
+    const r = resources;
+    flushing = true;
+    try {
+      const jobs: Job[] = [];
+      const rejected: InstanceRecord[] = [];
+      for (const record of dirty) {
+        if (record.destroyed || !record.lastInput) continue;
+        const job = planJob(record, record.lastInput);
+        if (job) jobs.push(job);
+        else rejected.push(record);
+      }
+      dirty.clear();
+
+      if (jobs.length > 0) {
+        const chunks = packShelves(
+          jobs.map((job) => ({ width: job.outW, height: job.outH })),
+          MAX_SHARED_CANVAS_SIZE,
+        );
+        const timing = beginGpuTiming();
+        let drawn = 0;
+        try {
+          for (const chunk of chunks) {
+            const size = sizer.next(chunk.width, chunk.height, glCanvas);
+            if (glCanvas.width !== size.width || glCanvas.height !== size.height) {
+              glCanvas.width = size.width;
+              glCanvas.height = size.height;
+            }
+            const placed: Array<{ job: Job; x: number; y: number }> = [];
+            for (const { index, x, y } of chunk.placements) {
+              const job = jobs[index];
+              try {
+                drawJob(r, job, x, y);
+                placed.push({ job, x, y });
+              } catch {
+                // One instance's scene could not be drawn (a tainted or
+                // broken source, say). The rest of the batch still goes out;
+                // this one keeps its previous pixels and is handed to its
+                // fallback. The blur target may hold a half-prepared scene,
+                // so drop its key.
+                r.cache.sceneKey = null;
+                rejected.push(job.record);
+              }
+            }
+
+            // Mid-flush loss check BEFORE touching the visible canvases: if
+            // the context died, the GL draws silently no-oped and the shared
+            // canvas holds garbage. Copying it out would blank every pill.
+            // Leaving the canvases alone keeps their previous pixels; the
+            // restore handler redraws them.
+            if (typeof gl.isContextLost === "function" && gl.isContextLost()) {
+              contextLost = true;
+              break;
+            }
+            if (placed.length > 0) {
+              blit(placed);
+              drawn += placed.length;
+            }
+          }
+        } finally {
+          // Always close the query: one left open would break every later one.
+          if (timing) {
+            gl.endQuery(timing.target);
+            pendingQueries.push(timing.query);
+          }
+        }
+        if (drawn > 0) {
+          countGlassDraw("webgl", drawn);
+          countCompositorFlush(drawn);
+        }
+      }
+
+      // Instances that can never be drawn here go to their fallback path.
+      for (const record of rejected) record.target.onFallback?.();
+    } finally {
+      flushing = false;
+    }
+    // Anything queued by handlers during this flush goes in the next one.
+    if (dirty.size > 0) scheduleFlush();
+  }
+
+  /** Marks an instance for the next flush. False when it cannot be rendered. */
+  function enqueue(record: InstanceRecord, input: WebglGlassDrawInput): boolean {
+    if (destroyed || failed || !resources || record.destroyed) return false;
+    if (isLost()) return false;
+    if (!planJob(record, input)) return false;
+    dirty.add(record);
+    scheduleFlush();
     return true;
   }
 
@@ -296,30 +578,43 @@ export function createGlassCompositor(
         target,
         lastInput: null,
         destroyed: false,
+        context: null,
+        copyMode: false,
       };
       instances.add(record);
       if (failed) target.onFallback?.();
       return {
         update(input) {
           record.lastInput = input;
-          return renderInstance(record, input);
+          return enqueue(record, input);
         },
         invalidate() {
-          return record.lastInput ? renderInstance(record, record.lastInput) : false;
+          return record.lastInput ? enqueue(record, record.lastInput) : false;
         },
         destroy() {
           record.destroyed = true;
           record.lastInput = null;
           instances.delete(record);
+          dirty.delete(record);
         },
       };
     },
+    flush,
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      dirty.clear();
       glassWebglContextDestroyed();
       glCanvas.removeEventListener("webglcontextlost", onContextLost, false);
       glCanvas.removeEventListener("webglcontextrestored", onContextRestored, false);
+      for (const query of pendingQueries) {
+        try {
+          gl.deleteQuery(query);
+        } catch {
+          // Lost context — nothing to release.
+        }
+      }
+      pendingQueries = [];
       if (resources) {
         deleteResources(gl, resources);
         resources = null;
@@ -374,4 +669,5 @@ export function resetSharedGlassCompositorForTests(): void {
   sharedCompositor?.destroy();
   sharedCompositor = null;
   lastFailedAttemptAt = -Infinity;
+  gpuTimingEnabled = false;
 }

@@ -1,5 +1,7 @@
 import { defineConfig } from "vitest/config";
 
+import { browserInstances } from "./vitest.browser.shared";
+
 /** Real-browser benchmarks (`*.bench.browser.test.ts`); reports, does not assert. */
 export default defineConfig({
   test: {
@@ -10,7 +12,7 @@ export default defineConfig({
       provider: "playwright",
       headless: true,
       screenshotFailures: false,
-      instances: [{ browser: "chromium", launch: { channel: "chrome" } }],
+      instances: browserInstances(),
     },
   },
 });

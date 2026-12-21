@@ -153,6 +153,7 @@ export {
   createGlassCompositor,
   getSharedGlassCompositor,
   resetSharedGlassCompositorForTests,
+  setGlassGpuTimingEnabled,
   type CreateGlassCompositorOptions,
   type GlassCompositor,
   type GlassCompositorInstance,

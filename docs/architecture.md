@@ -70,6 +70,17 @@ Glass cost scales with animated pixels, not element count. The invariants:
   the last blitted pixels and auto-recovers on restore; repeated losses fan
   out to the CPU canvas path. `createWebglGlassRenderer` remains available
   standalone (the scene controller uses it).
+- **One flush per frame.** `instance.update()` only queues. A microtask at
+  the end of the task draws every queued instance into its own rectangle of
+  the shared canvas (`render/atlas-pack.ts`: shelf packing, canvas sized in
+  128 px steps, shrinking after 60 smaller flushes) and only then copies the
+  rectangles out with `copy` compositing. All the GL work comes before the
+  first copy, so the browser resolves the GL canvas once per flush instead of
+  once per instance; a React commit or a rAF tick is one flush however many
+  nodes it touches. The glass shader takes its coordinates from the exact
+  pixel position, so a draw is bit-identical wherever it is packed.
+  `compositor.flush()` draws sooner; pixels are otherwise on screen in the
+  same frame as the call.
 - **Displacement maps are globally cached.** `getCachedDisplacementMap`
   (`engine/map-cache.ts`, byte-budget LRU keyed by `mapKey` + engine mode)
   serves shared, immutable maps to all consumers; the SVG path adds a PNG
@@ -92,9 +103,29 @@ Glass cost scales with animated pixels, not element count. The invariants:
   same fallback as `prefers-reduced-transparency`). Opt out per node with
   `adaptiveQuality={false}`.
 - **Counters are always on.** `scene/perf-stats.ts` exposes draws/sec by
-  backend, map/blur cache hit rates, and live GL context counts
-  (`__LIQUID_GLASS_PERF__.snapshot()` in the console; the playground renders
-  a PerfOverlay).
+  backend, map/blur cache hit rates, main-thread time per stage (source,
+  blur, glass, blit), compositor flushes and instances per flush, and live GL
+  context counts (`__LIQUID_GLASS_PERF__.snapshot()` in the console; the
+  playground renders a PerfOverlay). GPU time per flush is opt-in
+  (`setGlassGpuTimingEnabled(true)`, where the browser has
+  `EXT_disjoint_timer_query_webgl2`).
+
+## Testing
+
+`packages/liquid-glass` has three layers:
+
+- `bun run test` — jsdom unit tests (a hand-rolled GL stub stands in for
+  WebGL2).
+- `bun run test:browser` — the same code against a real GPU in a headless
+  browser. The **pixel guard** renders a fixed matrix of draw inputs through
+  the standalone renderer (the reference) and through the compositor and
+  requires identical pixels; a change that claims to be pixel-neutral has to
+  keep it green. System Chrome by default; `LG_BROWSER=webkit`, `firefox` or
+  `all` runs Playwright's builds (`bunx playwright install webkit firefox`
+  once).
+- `bun run bench:browser` and `bun run bench:engine` — throughput numbers
+  (compositor ms/frame by instance count; TS versus WASM map generation).
+  They report, they do not assert.
 
 ## Deferred Work
 

@@ -1,9 +1,12 @@
 import { defineConfig } from "vitest/config";
 
+import { browserInstances } from "./vitest.browser.shared";
+
 /**
- * Real-browser suite: runs `*.browser.test.ts` in headless Chrome so the
+ * Real-browser suite: runs `*.browser.test.ts` in a headless browser so the
  * WebGL2 paths are exercised against a real GPU context (jsdom has none).
- * Uses the system Chrome (`channel: "chrome"`), so no browser download.
+ * Uses the system Chrome by default, so no browser download; set
+ * `LG_BROWSER=webkit`, `firefox` or `all` for the others.
  */
 export default defineConfig({
   test: {
@@ -15,7 +18,7 @@ export default defineConfig({
       provider: "playwright",
       headless: true,
       screenshotFailures: false,
-      instances: [{ browser: "chromium", launch: { channel: "chrome" } }],
+      instances: browserInstances(),
     },
   },
 });

@@ -1,13 +1,20 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { normalizeLensParams } from "../engine/defaults";
 import type { DisplacementMap } from "../engine/types";
+import { getGlassPerfSnapshot, resetGlassPerfCounters } from "../scene/perf-stats";
+import { CANVAS_STEP, SHRINK_AFTER_FLUSHES } from "./atlas-pack";
 import {
   createGlassCompositor,
   getSharedGlassCompositor,
   resetSharedGlassCompositorForTests,
+  setGlassGpuTimingEnabled,
 } from "./compositor";
-import { createStub2dCanvas, createStubGl, createStubGlCanvas } from "./webgl/test-stub-gl";
+import {
+  createStub2dCanvas,
+  createStubGl,
+  createStubGlCanvas,
+} from "./webgl/test-stub-gl";
 import type { WebglGlassDrawInput } from "./webgl/renderer";
 
 function makeMap(size = 4): DisplacementMap {
@@ -33,8 +40,41 @@ function makeDrawInput(overrides: Partial<WebglGlassDrawInput> = {}): WebglGlass
   };
 }
 
+/** A draw input whose output is `width` x `height` device pixels at 1x. */
+function makeSizedInput(
+  width: number,
+  height: number,
+  overrides: Partial<WebglGlassDrawInput> = {},
+): WebglGlassDrawInput {
+  const lens = normalizeLensParams({ width, height, radius: 8, mapSize: 16 });
+  return makeDrawInput({
+    lens,
+    geometry: { left: 0, top: 0, width, height, radius: 8 },
+    viewport: { left: 0, top: 0, width, height },
+    sceneWidth: width,
+    sceneHeight: height,
+    ...overrides,
+  });
+}
+
+const count = (calls: string[], name: string) => calls.filter((call) => call === name).length;
+
+/** Source rect [sx, sy, sw, sh] of a recorded drawImage call. */
+const sourceRect = (call: unknown[]) => call.slice(1, 5) as number[];
+/** Destination rect [dx, dy, dw, dh] of a recorded drawImage call. */
+const destRect = (call: unknown[]) => call.slice(5, 9) as number[];
+
+function rectsOverlap(a: number[], b: number[]): boolean {
+  return a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+}
+
+beforeEach(() => {
+  resetGlassPerfCounters();
+});
+
 afterEach(() => {
   resetSharedGlassCompositorForTests();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -43,27 +83,189 @@ describe("createGlassCompositor", () => {
     expect(createGlassCompositor()).toBeNull();
   });
 
-  it("renders multiple instances through ONE shared context", () => {
+  it("returns null when building the GL resources throws", () => {
+    const { gl } = createStubGl();
+    (gl as unknown as { createProgram: () => unknown }).createProgram = () => {
+      throw new Error("no programs today");
+    };
+    expect(createGlassCompositor({ canvas: createStubGlCanvas(gl) })).toBeNull();
+  });
+
+  it("tracks registered instances", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    expect(compositor.instanceCount).toBe(0);
+    const a = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const b = compositor.register({ canvas: createStub2dCanvas().canvas });
+    expect(compositor.instanceCount).toBe(2);
+    a.destroy();
+    expect(compositor.instanceCount).toBe(1);
+    b.destroy();
+    b.destroy();
+    expect(compositor.instanceCount).toBe(0);
+    compositor.destroy();
+  });
+});
+
+describe("batching", () => {
+  it("update() only queues: nothing is drawn until the flush", () => {
+    const { gl, calls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    const drawsBefore = count(calls, "drawArrays");
+
+    expect(instance.update(makeDrawInput())).toBe(true);
+    expect(count(calls, "drawArrays")).toBe(drawsBefore);
+    expect(target.drawImageCalls.length).toBe(0);
+
+    compositor.flush();
+    expect(count(calls, "drawArrays")).toBeGreaterThan(drawsBefore);
+    expect(target.drawImageCalls.length).toBe(1);
+    compositor.destroy();
+  });
+
+  it("flushes by itself in a microtask at the end of the current task", async () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+
+    instance.update(makeDrawInput());
+    expect(target.drawImageCalls.length).toBe(0);
+    await Promise.resolve();
+    expect(target.drawImageCalls.length).toBe(1);
+    compositor.destroy();
+  });
+
+  it("a manual flush() is not repeated by the pending microtask", async () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+
+    instance.update(makeDrawInput());
+    compositor.flush();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(target.drawImageCalls.length).toBe(1);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 1 });
+    compositor.destroy();
+  });
+
+  it("flush() with nothing queued does no GL work", () => {
+    const { gl, calls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    compositor.register({ canvas: createStub2dCanvas().canvas });
+    const total = calls.length;
+    compositor.flush();
+    compositor.flush();
+    expect(calls.length).toBe(total);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 0, instances: 0 });
+    compositor.destroy();
+  });
+
+  it("renders multiple instances through ONE shared context in ONE flush", () => {
     const { gl, calls } = createStubGl();
     const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
     expect(compositor).not.toBeNull();
 
     const a = createStub2dCanvas();
     const b = createStub2dCanvas();
+    const c = createStub2dCanvas();
     const instanceA = compositor.register({ canvas: a.canvas });
     const instanceB = compositor.register({ canvas: b.canvas });
-    expect(compositor.instanceCount).toBe(2);
+    const instanceC = compositor.register({ canvas: c.canvas });
 
     expect(instanceA.update(makeDrawInput())).toBe(true);
     expect(instanceB.update(makeDrawInput({ sceneKey: "scene-b" }))).toBe(true);
+    expect(instanceC.update(makeDrawInput({ sceneKey: "scene-c" }))).toBe(true);
+    compositor.flush();
 
-    // Both rendered (glass pass each), both blitted into their own canvas.
-    expect(calls.filter((name) => name === "drawArrays").length).toBeGreaterThanOrEqual(4);
+    // All three rendered (blur passes + a glass pass each), each blitted once.
+    expect(count(calls, "drawArrays")).toBeGreaterThanOrEqual(6);
     expect(a.drawImageCalls.length).toBe(1);
     expect(b.drawImageCalls.length).toBe(1);
+    expect(c.drawImageCalls.length).toBe(1);
+    const snapshot = getGlassPerfSnapshot();
+    expect(snapshot.compositor).toEqual({ flushes: 1, instances: 3 });
+    expect(snapshot.draws.webgl).toBe(3);
+    expect(snapshot.stages.blit.count).toBe(1);
     compositor.destroy();
   });
 
+  it("several updates to one instance before the flush draw once, with the last input", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+
+    instance.update(makeSizedInput(40, 30));
+    instance.update(makeSizedInput(50, 24));
+    instance.update(makeSizedInput(72, 44));
+    compositor.flush();
+
+    expect(target.drawImageCalls.length).toBe(1);
+    expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 72, 44]);
+    expect([target.canvas.width, target.canvas.height]).toEqual([72, 44]);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 1 });
+    compositor.destroy();
+  });
+
+  it("an instance updated in two separate flushes is drawn in both", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+
+    instance.update(makeDrawInput());
+    compositor.flush();
+    instance.update(makeDrawInput());
+    compositor.flush();
+    expect(target.drawImageCalls.length).toBe(2);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 2, instances: 2 });
+    compositor.destroy();
+  });
+
+  it("invalidate() re-queues the last input, and is false before any update", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+
+    expect(instance.invalidate()).toBe(false);
+    instance.update(makeSizedInput(48, 28));
+    compositor.flush();
+    expect(instance.invalidate()).toBe(true);
+    compositor.flush();
+    expect(target.drawImageCalls.length).toBe(2);
+    expect(destRect(target.drawImageCalls[1])).toEqual([0, 0, 48, 28]);
+    compositor.destroy();
+  });
+
+  it("a destroyed instance is dropped from a pending flush and rejects updates", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const kept = createStub2dCanvas();
+    const dropped = createStub2dCanvas();
+    const keptInstance = compositor.register({ canvas: kept.canvas });
+    const droppedInstance = compositor.register({ canvas: dropped.canvas });
+
+    keptInstance.update(makeDrawInput());
+    droppedInstance.update(makeDrawInput({ sceneKey: "scene-b" }));
+    droppedInstance.destroy();
+    compositor.flush();
+
+    expect(kept.drawImageCalls.length).toBe(1);
+    expect(dropped.drawImageCalls.length).toBe(0);
+    expect(droppedInstance.update(makeDrawInput())).toBe(false);
+    expect(droppedInstance.invalidate()).toBe(false);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 1 });
+    compositor.destroy();
+  });
+});
+
+describe("resource sharing", () => {
   it("skips re-blur and map re-upload for an unchanged instance (cache hit)", () => {
     const { gl, calls } = createStubGl();
     const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
@@ -72,16 +274,48 @@ describe("createGlassCompositor", () => {
     const input = makeDrawInput();
 
     instance.update(input);
-    const drawsAfterFirst = calls.filter((name) => name === "drawArrays").length;
-    const uploadsAfterFirst = calls.filter((name) => name === "texImage2D").length;
+    compositor.flush();
+    const drawsAfterFirst = count(calls, "drawArrays");
+    const uploadsAfterFirst = count(calls, "texImage2D");
 
     instance.update(input);
-    const drawsAfterSecond = calls.filter((name) => name === "drawArrays").length;
-    const uploadsAfterSecond = calls.filter((name) => name === "texImage2D").length;
+    compositor.flush();
 
     // Cached blur + pooled map texture: only the glass pass runs again.
-    expect(drawsAfterSecond - drawsAfterFirst).toBe(1);
-    expect(uploadsAfterSecond - uploadsAfterFirst).toBe(0);
+    expect(count(calls, "drawArrays") - drawsAfterFirst).toBe(1);
+    expect(count(calls, "texImage2D") - uploadsAfterFirst).toBe(0);
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 1, cacheMisses: 1 });
+    compositor.destroy();
+  });
+
+  it("does not reuse one instance's blurred scene for another with the same sceneKey", () => {
+    const { gl, calls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const a = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const b = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const map = makeMap();
+
+    const inputA = makeDrawInput({ map });
+    const inputB = makeDrawInput({ map });
+    a.update(inputA);
+    b.update(inputB);
+    compositor.flush();
+    // Same key and size, different instances: both had to blur their own scene.
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: 2 });
+
+    // Alternating instances keep missing (the blur target holds one scene)...
+    const uploadsBefore = count(calls, "texImage2D");
+    a.update(inputA);
+    b.update(inputB);
+    compositor.flush();
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: 4 });
+    // ...which costs exactly one scene upload each; the map stays pooled.
+    expect(count(calls, "texImage2D") - uploadsBefore).toBe(2);
+
+    // The instance drawn last still hits when it animates alone.
+    b.update(inputB);
+    compositor.flush();
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 1, cacheMisses: 4 });
     compositor.destroy();
   });
 
@@ -93,69 +327,575 @@ describe("createGlassCompositor", () => {
     const sharedMap = makeMap();
 
     a.update(makeDrawInput({ map: sharedMap, sceneKey: undefined }));
-    const uploadsAfterA = calls.filter((name) => name === "texImage2D").length;
+    compositor.flush();
+    const uploadsAfterA = count(calls, "texImage2D");
     b.update(makeDrawInput({ map: sharedMap, sceneKey: undefined }));
-    const uploadsAfterB = calls.filter((name) => name === "texImage2D").length;
+    compositor.flush();
 
     // B re-uploaded its scene (no sceneKey) but NOT the displacement map —
     // the pooled texture for sharedMap is reused. Scene upload = 1 texImage2D.
-    expect(uploadsAfterB - uploadsAfterA).toBe(1);
+    expect(count(calls, "texImage2D") - uploadsAfterA).toBe(1);
     compositor.destroy();
   });
 
-  it("blits with a y-flipped source rect when the shared canvas is taller than the output", () => {
-    const { gl } = createStubGl();
+  it("evicts the least recently used map texture past the pool limit", () => {
+    const { gl, calls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+
+    const maps = Array.from({ length: 33 }, () => makeMap());
+    for (const map of maps) {
+      instance.update(makeDrawInput({ map }));
+      compositor.flush();
+    }
+    // 33 distinct maps through a pool of 32: exactly one eviction.
+    expect(count(calls, "deleteTexture")).toBe(1);
+
+    // The first map was the one evicted, so it uploads again...
+    const uploadsBefore = count(calls, "texImage2D");
+    instance.update(makeDrawInput({ map: maps[0] }));
+    compositor.flush();
+    expect(count(calls, "texImage2D") - uploadsBefore).toBe(1);
+    // ...while the most recent one is still pooled.
+    const uploadsAfter = count(calls, "texImage2D");
+    instance.update(makeDrawInput({ map: maps[32] }));
+    compositor.flush();
+    expect(count(calls, "texImage2D") - uploadsAfter).toBe(0);
+    compositor.destroy();
+  });
+});
+
+describe("layout in the shared canvas", () => {
+  it("gives every instance its own rectangle and copies exactly that rectangle out", () => {
+    const { gl, viewports } = createStubGl();
     const glCanvas = createStubGlCanvas(gl);
-    // Start tiny so the grow-only sizing is observable (jsdom default 300x150
-    // would already cover both instances).
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+
+    const sizes: Array<[number, number]> = [
+      [100, 80],
+      [32, 20],
+      [63, 34],
+      [200, 40],
+      [16, 16],
+    ];
+    const targets = sizes.map(() => createStub2dCanvas());
+    const instances = targets.map((target) => compositor.register({ canvas: target.canvas }));
+    instances.forEach((instance, index) => {
+      instance.update(makeSizedInput(sizes[index][0], sizes[index][1], { sceneKey: `s${index}` }));
+    });
+    compositor.flush();
+
+    const rects = targets.map((target, index) => {
+      expect(target.drawImageCalls.length).toBe(1);
+      const call = target.drawImageCalls[0];
+      const [width, height] = sizes[index];
+      // Source rectangle has the instance's size and lands 1:1 on the target.
+      expect(sourceRect(call).slice(2)).toEqual([width, height]);
+      expect(destRect(call)).toEqual([0, 0, width, height]);
+      expect([target.canvas.width, target.canvas.height]).toEqual([width, height]);
+      return sourceRect(call);
+    });
+
+    for (let i = 0; i < rects.length; i += 1) {
+      const [x, y, width, height] = rects[i];
+      // Inside the shared canvas.
+      expect(x).toBeGreaterThanOrEqual(0);
+      expect(y).toBeGreaterThanOrEqual(0);
+      expect(x + width).toBeLessThanOrEqual(glCanvas.width);
+      expect(y + height).toBeLessThanOrEqual(glCanvas.height);
+      // No two instances share pixels.
+      for (let j = i + 1; j < rects.length; j += 1) {
+        expect(rectsOverlap(rects[i], rects[j])).toBe(false);
+      }
+      // The glass pass drew into the same rectangle, y-flipped: GL window
+      // coordinates run bottom-up, canvas image coordinates top-down.
+      expect(viewports).toContainEqual([x, glCanvas.height - y - height, width, height]);
+    }
+    compositor.destroy();
+  });
+
+  it("y-flips a rectangle that is not on the top shelf", () => {
+    const { gl, viewports } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
     glCanvas.width = 1;
     glCanvas.height = 1;
     const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    const tall = createStub2dCanvas();
+    const short = createStub2dCanvas();
+    // 100x80 and 100x20 cannot share a shelf (row limit ~120), so the short
+    // one sits below the tall one at y = 80.
+    compositor.register({ canvas: tall.canvas }).update(makeSizedInput(100, 80));
+    compositor
+      .register({ canvas: short.canvas })
+      .update(makeSizedInput(100, 20, { sceneKey: "scene-b" }));
+    compositor.flush();
 
-    // Big instance grows the shared canvas...
-    const bigLens = normalizeLensParams({ width: 100, height: 80, radius: 8, mapSize: 16 });
-    const big = compositor.register({ canvas: createStub2dCanvas().canvas });
-    big.update(
-      makeDrawInput({
-        lens: bigLens,
-        geometry: { left: 0, top: 0, width: 100, height: 80, radius: 8 },
-        viewport: { left: 0, top: 0, width: 100, height: 80 },
-        sceneWidth: 100,
-        sceneHeight: 80,
-      }),
-    );
-    expect(glCanvas.height).toBe(80);
-
-    // ...then a small instance must blit from the BOTTOM of the GL buffer
-    // (image-space y = glCanvas.height - outH).
-    const small = createStub2dCanvas();
-    const smallInstance = compositor.register({ canvas: small.canvas });
-    smallInstance.update(makeDrawInput()); // 32x20 viewport
-    expect(small.drawImageCalls.length).toBe(1);
-    const [, sx, sy, sw, sh, dx, dy, dw, dh] = small.drawImageCalls[0];
-    expect([sx, sy, sw, sh]).toEqual([0, 80 - 20, 32, 20]);
-    expect([dx, dy, dw, dh]).toEqual([0, 0, 32, 20]);
+    expect([glCanvas.width, glCanvas.height]).toEqual([CANVAS_STEP, CANVAS_STEP]);
+    expect(sourceRect(tall.drawImageCalls[0])).toEqual([0, 0, 100, 80]);
+    expect(sourceRect(short.drawImageCalls[0])).toEqual([0, 80, 100, 20]);
+    expect(viewports).toContainEqual([0, CANVAS_STEP - 80, 100, 80]);
+    expect(viewports).toContainEqual([0, CANVAS_STEP - 80 - 20, 100, 20]);
     compositor.destroy();
   });
 
-  it("survives context loss: update fails while lost, restore re-renders all instances", () => {
+  it("sizes the shared canvas in steps, grows at once and never resizes for small changes", () => {
+    const { gl } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    glCanvas.width = 1;
+    glCanvas.height = 1;
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const widths: number[] = [];
+    const setWidth = vi.fn((value: number) => widths.push(value));
+    let width = 1;
+    Object.defineProperty(glCanvas, "width", {
+      configurable: true,
+      get: () => width,
+      set: (value: number) => {
+        width = value;
+        setWidth(value);
+      },
+    });
+
+    instance.update(makeSizedInput(32, 20));
+    compositor.flush();
+    expect([glCanvas.width, glCanvas.height]).toEqual([CANVAS_STEP, CANVAS_STEP]);
+
+    // An animating size inside the same step leaves the canvas alone
+    // (resizing a GL canvas reallocates its drawing buffer).
+    for (const size of [40, 64, 100, 127, 128, 90]) {
+      instance.update(makeSizedInput(size, 20));
+      compositor.flush();
+    }
+    expect(setWidth).toHaveBeenCalledTimes(1);
+
+    instance.update(makeSizedInput(129, 20));
+    compositor.flush();
+    expect([glCanvas.width, glCanvas.height]).toEqual([CANVAS_STEP * 2, CANVAS_STEP]);
+    expect(widths).toEqual([CANVAS_STEP, CANVAS_STEP * 2]);
+    compositor.destroy();
+  });
+
+  it("shrinks the shared canvas only after a sustained run of smaller flushes", () => {
+    const { gl } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    glCanvas.width = 1;
+    glCanvas.height = 1;
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+
+    instance.update(makeSizedInput(600, 300));
+    compositor.flush();
+    expect([glCanvas.width, glCanvas.height]).toEqual([640, 384]);
+
+    for (let i = 0; i < SHRINK_AFTER_FLUSHES - 1; i += 1) {
+      instance.update(makeSizedInput(32, 20));
+      compositor.flush();
+    }
+    expect([glCanvas.width, glCanvas.height]).toEqual([640, 384]);
+
+    instance.update(makeSizedInput(32, 20));
+    compositor.flush();
+    expect([glCanvas.width, glCanvas.height]).toEqual([CANVAS_STEP, CANVAS_STEP]);
+    compositor.destroy();
+  });
+
+  it("splits a batch that cannot fit one canvas into several, and still draws everyone", () => {
+    const { gl } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    // Each chunk reuses the canvas, so a chunk must be copied out before the
+    // next one is drawn over it.
+    const order: string[] = [];
+    const stub = gl as unknown as { drawArrays: (...args: unknown[]) => void };
+    const drawArrays = stub.drawArrays;
+    stub.drawArrays = (...args: unknown[]) => {
+      if (order[order.length - 1] !== "draw") order.push("draw");
+      drawArrays(...args);
+    };
+    const targets = [0, 1, 2].map((index) => createStub2dCanvas(() => order.push(`copy${index}`)));
+    targets.forEach((target, index) => {
+      compositor
+        .register({ canvas: target.canvas })
+        .update(makeSizedInput(3000, 3000, { sceneKey: `s${index}` }));
+    });
+    compositor.flush();
+
+    // Three 3000px squares cannot share a 4096px canvas: one chunk each.
+    expect(order).toEqual(["draw", "copy0", "draw", "copy1", "draw", "copy2"]);
+    for (const target of targets) {
+      expect(target.drawImageCalls.length).toBe(1);
+      expect(sourceRect(target.drawImageCalls[0])).toEqual([0, 0, 3000, 3000]);
+    }
+    expect(glCanvas.width).toBeLessThanOrEqual(4096);
+    expect(glCanvas.height).toBeLessThanOrEqual(4096);
+    // Still one flush as far as the counters go.
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 3 });
+    compositor.destroy();
+  });
+
+  it("rejects an output larger than the shared canvas may grow", () => {
+    const { gl, calls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    const total = calls.length;
+
+    expect(instance.update(makeSizedInput(4097, 20))).toBe(false);
+    expect(instance.update(makeSizedInput(20, 4097))).toBe(false);
+    // 2100 CSS px at 2x is 4200 device px.
+    expect(instance.update(makeSizedInput(2100, 20, { pixelRatio: 2 }))).toBe(false);
+    compositor.flush();
+    expect(calls.length).toBe(total);
+    expect(target.drawImageCalls.length).toBe(0);
+
+    expect(instance.update(makeSizedInput(4096, 20))).toBe(true);
+    compositor.flush();
+    expect(target.drawImageCalls.length).toBe(1);
+    compositor.destroy();
+  });
+
+  it("scales the output by the pixel ratio", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    compositor
+      .register({ canvas: target.canvas })
+      .update(makeSizedInput(63, 34, { pixelRatio: 2 }));
+    compositor.flush();
+    expect([target.canvas.width, target.canvas.height]).toEqual([126, 68]);
+    expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 126, 68]);
+    compositor.destroy();
+  });
+
+  it("renders the whole scene when no viewport is given", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    compositor
+      .register({ canvas: target.canvas })
+      .update(makeDrawInput({ viewport: undefined }));
+    compositor.flush();
+    expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 64, 48]);
+    compositor.destroy();
+  });
+});
+
+describe("copying into the visible canvases", () => {
+  it("issues every GL draw of the flush before the first copy", () => {
+    const { gl } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    // Interleaving draws and copies is what made the old compositor resolve
+    // the GL canvas once per instance.
+    const order: string[] = [];
+    const stub = gl as unknown as { drawArrays: (...args: unknown[]) => void };
+    const drawArrays = stub.drawArrays;
+    stub.drawArrays = (...args: unknown[]) => {
+      order.push("draw");
+      drawArrays(...args);
+    };
+    const targets = Array.from({ length: 6 }, () => createStub2dCanvas(() => order.push("copy")));
+    const instances = targets.map((target) => compositor.register({ canvas: target.canvas }));
+
+    instances.forEach((instance, index) => instance.update(makeDrawInput({ sceneKey: `s${index}` })));
+    compositor.flush();
+
+    expect(order.filter((entry) => entry === "copy").length).toBe(6);
+    const firstCopy = order.indexOf("copy");
+    expect(firstCopy).toBeGreaterThan(0);
+    expect(order.slice(firstCopy).every((entry) => entry === "copy")).toBe(true);
+    // Every copy reads the shared GL canvas itself.
+    for (const target of targets) expect(target.drawImageCalls[0][0]).toBe(glCanvas);
+
+    // Same again on the next flush.
+    order.length = 0;
+    instances.forEach((instance, index) => instance.update(makeDrawInput({ sceneKey: `t${index}` })));
+    compositor.flush();
+    const nextFirstCopy = order.indexOf("copy");
+    expect(order.slice(nextFirstCopy).every((entry) => entry === "copy")).toBe(true);
+    expect(order.filter((entry) => entry === "copy").length).toBe(6);
+    compositor.destroy();
+  });
+
+  it("replaces the target's pixels with 'copy' compositing instead of clearing first", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+
+    instance.update(makeSizedInput(40, 30));
+    compositor.flush();
+    instance.update(makeSizedInput(40, 30));
+    compositor.flush();
+
+    expect(target.compositeAtDraw).toEqual(["copy", "copy"]);
+    expect(target.clearRect).not.toHaveBeenCalled();
+    compositor.destroy();
+  });
+
+  it("re-applies 'copy' after a resize resets the 2D context state", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+
+    instance.update(makeSizedInput(40, 30));
+    compositor.flush();
+    // The stub (like a real canvas) drops back to "source-over" on resize.
+    instance.update(makeSizedInput(80, 30));
+    compositor.flush();
+    instance.update(makeSizedInput(80, 60));
+    compositor.flush();
+
+    expect(target.compositeAtDraw).toEqual(["copy", "copy", "copy"]);
+    expect([target.canvas.width, target.canvas.height]).toEqual([80, 60]);
+    compositor.destroy();
+  });
+
+  it("does not resize a target that already has the output size", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    instance.update(makeSizedInput(40, 30));
+    compositor.flush();
+
+    const setWidth = vi.fn();
+    Object.defineProperty(target.canvas, "width", {
+      configurable: true,
+      get: () => 40,
+      set: setWidth,
+    });
+    instance.update(makeSizedInput(40, 30));
+    compositor.flush();
+    expect(setWidth).not.toHaveBeenCalled();
+    compositor.destroy();
+  });
+
+  it("returns false for a target without a 2D context", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const canvas = document.createElement("canvas");
+    vi.spyOn(canvas, "getContext").mockReturnValue(null);
+    const instance = compositor.register({ canvas });
+    expect(instance.update(makeDrawInput())).toBe(false);
+    compositor.destroy();
+  });
+
+  it("looks the target's 2D context up once, not on every draw", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    for (let i = 0; i < 5; i += 1) {
+      instance.update(makeDrawInput());
+      compositor.flush();
+    }
+    expect(vi.mocked(target.canvas.getContext)).toHaveBeenCalledTimes(1);
+    compositor.destroy();
+  });
+});
+
+describe("failures", () => {
+  it("one instance whose draw throws does not take the rest of the batch down", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const badScene = document.createElement("canvas");
+    const stub = gl as unknown as { texImage2D: (...args: unknown[]) => void };
+    const original = stub.texImage2D;
+    stub.texImage2D = (...args: unknown[]) => {
+      if (args[5] === badScene) throw new Error("tainted canvas");
+      original(...args);
+    };
+
+    const good = createStub2dCanvas();
+    const bad = createStub2dCanvas();
+    const alsoGood = createStub2dCanvas();
+    const onBadFallback = vi.fn();
+    const onGoodFallback = vi.fn();
+    compositor.register({ canvas: good.canvas, onFallback: onGoodFallback }).update(makeDrawInput());
+    compositor
+      .register({ canvas: bad.canvas, onFallback: onBadFallback })
+      .update(makeDrawInput({ scene: badScene, sceneKey: "bad" }));
+    compositor
+      .register({ canvas: alsoGood.canvas, onFallback: onGoodFallback })
+      .update(makeDrawInput({ sceneKey: "also-good" }));
+
+    expect(() => compositor.flush()).not.toThrow();
+    expect(good.drawImageCalls.length).toBe(1);
+    expect(alsoGood.drawImageCalls.length).toBe(1);
+    // The broken one keeps its previous pixels and goes to its fallback.
+    expect(bad.drawImageCalls.length).toBe(0);
+    expect(onBadFallback).toHaveBeenCalledTimes(1);
+    expect(onGoodFallback).not.toHaveBeenCalled();
+    expect(compositor.isAvailable()).toBe(true);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 2 });
+    compositor.destroy();
+  });
+
+  it("re-blurs after a failed draw instead of trusting a half-prepared scene", () => {
+    const { gl, calls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const stub = gl as unknown as { texImage2D: (...args: unknown[]) => void };
+    const original = stub.texImage2D;
+    let failNext = false;
+    stub.texImage2D = (...args: unknown[]) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error("upload failed");
+      }
+      original(...args);
+    };
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    const input = makeDrawInput();
+    instance.update(input);
+    compositor.flush();
+
+    // Same key, different blur: a miss whose upload fails part-way.
+    failNext = true;
+    instance.update({ ...input, lens: { ...input.lens, blur: input.lens.blur + 4 } });
+    compositor.flush();
+
+    // Back to the original input: its key matches what the cache last held
+    // successfully, but the blur target was touched, so it must re-blur.
+    const uploadsBefore = count(calls, "texImage2D");
+    instance.update(input);
+    compositor.flush();
+    expect(count(calls, "texImage2D") - uploadsBefore).toBe(1);
+    expect(target.drawImageCalls.length).toBe(2);
+    compositor.destroy();
+  });
+
+  it("an update made from a fallback handler during a flush is drawn in the next flush", async () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const badScene = document.createElement("canvas");
+    const stub = gl as unknown as { texImage2D: (...args: unknown[]) => void };
+    const original = stub.texImage2D;
+    stub.texImage2D = (...args: unknown[]) => {
+      if (args[5] === badScene) throw new Error("tainted canvas");
+      original(...args);
+    };
+
+    const late = createStub2dCanvas();
+    const lateInstance = compositor.register({ canvas: late.canvas });
+    const bad = compositor.register({
+      canvas: createStub2dCanvas().canvas,
+      onFallback: () => {
+        lateInstance.update(makeDrawInput({ sceneKey: "late" }));
+        // Re-entrant flush is a no-op rather than a nested draw.
+        compositor.flush();
+      },
+    });
+    bad.update(makeDrawInput({ scene: badScene, sceneKey: "bad" }));
+    compositor.flush();
+
+    expect(late.drawImageCalls.length).toBe(0);
+    await Promise.resolve();
+    expect(late.drawImageCalls.length).toBe(1);
+    compositor.destroy();
+  });
+});
+
+describe("context loss", () => {
+  it("update fails while lost; restore re-renders every instance in one flush", () => {
+    const { gl, calls } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    const a = createStub2dCanvas();
+    const b = createStub2dCanvas();
+    const idle = createStub2dCanvas();
+    const instanceA = compositor.register({ canvas: a.canvas });
+    const instanceB = compositor.register({ canvas: b.canvas });
+    compositor.register({ canvas: idle.canvas });
+    instanceA.update(makeDrawInput());
+    instanceB.update(makeDrawInput({ sceneKey: "scene-b" }));
+    compositor.flush();
+    resetGlassPerfCounters();
+    const lostBefore = getGlassPerfSnapshot().webglContexts.lost;
+
+    glCanvas.dispatchEvent(new Event("webglcontextlost"));
+    expect(instanceA.update(makeDrawInput())).toBe(false);
+    expect(instanceA.invalidate()).toBe(false);
+    expect(compositor.isAvailable()).toBe(true); // lost, not failed
+    expect(getGlassPerfSnapshot().webglContexts.lost).toBe(lostBefore + 1);
+
+    const drawsBeforeRestore = count(calls, "drawArrays");
+    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+    // The stored inputs were re-rendered and re-blitted automatically, in
+    // one flush; the instance that never drew is left alone.
+    expect(count(calls, "drawArrays")).toBeGreaterThan(drawsBeforeRestore);
+    expect(a.drawImageCalls.length).toBe(2);
+    expect(b.drawImageCalls.length).toBe(2);
+    expect(idle.drawImageCalls.length).toBe(0);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 2 });
+
+    expect(instanceA.update(makeDrawInput())).toBe(true);
+    compositor.destroy();
+  });
+
+  it("drops a queued draw when the context is lost before the flush, then redraws it on restore", () => {
     const { gl, calls } = createStubGl();
     const glCanvas = createStubGlCanvas(gl);
     const compositor = createGlassCompositor({ canvas: glCanvas })!;
     const target = createStub2dCanvas();
     const instance = compositor.register({ canvas: target.canvas });
-    instance.update(makeDrawInput());
+
+    expect(instance.update(makeSizedInput(48, 28))).toBe(true);
+    glCanvas.dispatchEvent(new Event("webglcontextlost"));
+    const total = calls.length;
+    compositor.flush();
+    expect(calls.length).toBe(total);
+    expect(target.drawImageCalls.length).toBe(0);
+
+    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(target.drawImageCalls.length).toBe(1);
+    expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 48, 28]);
+    compositor.destroy();
+  });
+
+  it("notices a loss reported by isContextLost() before the lost event arrives", () => {
+    const { gl, setContextLost } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    setContextLost(true);
+    expect(instance.update(makeDrawInput())).toBe(false);
+    compositor.destroy();
+  });
+
+  it("leaves the visible canvases untouched when the context dies mid-flush", () => {
+    const { gl } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    instance.update(makeSizedInput(48, 28));
+    compositor.flush();
     expect(target.drawImageCalls.length).toBe(1);
 
-    glCanvas.dispatchEvent(new Event("webglcontextlost"));
-    expect(instance.update(makeDrawInput())).toBe(false);
-    expect(compositor.isAvailable()).toBe(true); // lost, not failed
+    // Alive for update() and the start of the flush, dead after the draws.
+    let checks = 0;
+    (gl as unknown as { isContextLost: () => boolean }).isContextLost = () => {
+      checks += 1;
+      return checks > 2;
+    };
+    expect(instance.update(makeSizedInput(96, 56))).toBe(true);
+    compositor.flush();
 
-    const drawsBeforeRestore = calls.filter((name) => name === "drawArrays").length;
+    // No blit, and the target was not even resized.
+    expect(target.drawImageCalls.length).toBe(1);
+    expect([target.canvas.width, target.canvas.height]).toEqual([48, 28]);
+    expect(instance.invalidate()).toBe(false);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 1 });
+
+    // Restore redraws the input that never reached the screen.
+    (gl as unknown as { isContextLost: () => boolean }).isContextLost = () => false;
+    glCanvas.dispatchEvent(new Event("webglcontextlost"));
     glCanvas.dispatchEvent(new Event("webglcontextrestored"));
-    // The stored input was re-rendered and re-blitted automatically.
-    expect(calls.filter((name) => name === "drawArrays").length).toBeGreaterThan(drawsBeforeRestore);
-    expect(target.drawImageCalls.length).toBeGreaterThanOrEqual(2);
+    expect(target.drawImageCalls.length).toBe(2);
+    expect(destRect(target.drawImageCalls[1])).toEqual([0, 0, 96, 56]);
     compositor.destroy();
   });
 
@@ -164,15 +904,21 @@ describe("createGlassCompositor", () => {
     const glCanvas = createStubGlCanvas(gl);
     const compositor = createGlassCompositor({ canvas: glCanvas })!;
     const onFallback = vi.fn();
-    compositor.register({ canvas: createStub2dCanvas().canvas, onFallback });
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas, onFallback });
+    instance.update(makeDrawInput());
+    compositor.flush();
 
     for (let i = 0; i < 3; i += 1) {
       glCanvas.dispatchEvent(new Event("webglcontextlost"));
       glCanvas.dispatchEvent(new Event("webglcontextrestored"));
     }
 
-    expect(onFallback).toHaveBeenCalled();
+    expect(onFallback).toHaveBeenCalledTimes(1);
     expect(compositor.isAvailable()).toBe(false);
+    // The third restore is ignored: two redraws after the first draw.
+    expect(target.drawImageCalls.length).toBe(3);
+    expect(instance.update(makeDrawInput())).toBe(false);
     // New registrations on a failed compositor get the fallback immediately.
     const lateFallback = vi.fn();
     const late = compositor.register({ canvas: createStub2dCanvas().canvas, onFallback: lateFallback });
@@ -181,21 +927,272 @@ describe("createGlassCompositor", () => {
     compositor.destroy();
   });
 
-  it("destroy releases GL resources and is idempotent", () => {
+  it("forgets losses that are older than the loss window", () => {
+    vi.useFakeTimers();
+    try {
+      const { gl } = createStubGl();
+      const glCanvas = createStubGlCanvas(gl);
+      const compositor = createGlassCompositor({ canvas: glCanvas })!;
+      const onFallback = vi.fn();
+      compositor.register({ canvas: createStub2dCanvas().canvas, onFallback });
+
+      for (let i = 0; i < 6; i += 1) {
+        glCanvas.dispatchEvent(new Event("webglcontextlost"));
+        glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+        vi.advanceTimersByTime(31_000);
+      }
+      expect(onFallback).not.toHaveBeenCalled();
+      expect(compositor.isAvailable()).toBe(true);
+      compositor.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fails permanently when the resources cannot be rebuilt on restore", () => {
+    const { gl } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    const onFallback = vi.fn();
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas, onFallback });
+    instance.update(makeDrawInput());
+    compositor.flush();
+
+    glCanvas.dispatchEvent(new Event("webglcontextlost"));
+    (gl as unknown as { createProgram: () => unknown }).createProgram = () => {
+      throw new Error("still broken");
+    };
+    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+
+    expect(onFallback).toHaveBeenCalledTimes(1);
+    expect(compositor.isAvailable()).toBe(false);
+    expect(target.drawImageCalls.length).toBe(1);
+    compositor.destroy();
+  });
+
+  it("drops queued draws when it fails permanently", () => {
     const { gl, calls } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    instance.update(makeDrawInput());
+    for (let i = 0; i < 3; i += 1) glCanvas.dispatchEvent(new Event("webglcontextlost"));
+    expect(compositor.isAvailable()).toBe(false);
+
+    const total = calls.length;
+    compositor.flush();
+    expect(calls.length).toBe(total);
+    expect(target.drawImageCalls.length).toBe(0);
+    compositor.destroy();
+  });
+});
+
+describe("destroy", () => {
+  it("releases GL resources and is idempotent", () => {
+    const { gl, calls } = createStubGl();
+    const before = getGlassPerfSnapshot().webglContexts;
     const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
     const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
     instance.update(makeDrawInput());
+    compositor.flush();
+    expect(getGlassPerfSnapshot().webglContexts.active).toBe(before.active + 1);
 
     compositor.destroy();
-    expect(calls.filter((name) => name === "deleteProgram").length).toBe(2);
-    expect(calls.filter((name) => name === "loseContext").length).toBe(1);
+    expect(count(calls, "deleteProgram")).toBe(2);
+    expect(count(calls, "loseContext")).toBe(1);
     expect(compositor.isAvailable()).toBe(false);
+    expect(compositor.instanceCount).toBe(0);
+    const after = getGlassPerfSnapshot().webglContexts;
+    expect(after.created - before.created).toBe(1);
+    expect(after.destroyed - before.destroyed).toBe(1);
+    expect(after.active).toBe(before.active);
 
     const total = calls.length;
     compositor.destroy();
     expect(calls.length).toBe(total);
     expect(instance.update(makeDrawInput())).toBe(false);
+  });
+
+  it("drops queued draws: a pending microtask flush does nothing", async () => {
+    const { gl, calls } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    compositor.register({ canvas: target.canvas }).update(makeDrawInput());
+    compositor.destroy();
+
+    const total = calls.length;
+    await Promise.resolve();
+    compositor.flush();
+    expect(calls.length).toBe(total);
+    expect(target.drawImageCalls.length).toBe(0);
+  });
+
+  it("ignores context events after it is destroyed", () => {
+    const { gl, calls } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    compositor.destroy();
+    const total = calls.length;
+    glCanvas.dispatchEvent(new Event("webglcontextlost"));
+    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(calls.length).toBe(total);
+  });
+});
+
+describe("GPU timing", () => {
+  function setup(options: { timerQueries: boolean }) {
+    const stub = createStubGl(options);
+    const glCanvas = createStubGlCanvas(stub.gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const draw = () => {
+      instance.update(makeDrawInput());
+      compositor.flush();
+    };
+    return { ...stub, glCanvas, compositor, draw };
+  }
+
+  it("is off by default: no queries are created", () => {
+    const { timer, compositor, draw } = setup({ timerQueries: true });
+    draw();
+    draw();
+    expect(timer.created).toBe(0);
+    expect(getGlassPerfSnapshot().gpu.samples).toBe(0);
+    compositor.destroy();
+  });
+
+  it("wraps each flush in one query and reports the result on a later flush", () => {
+    const { timer, compositor, draw } = setup({ timerQueries: true });
+    setGlassGpuTimingEnabled(true);
+    timer.resultNanoseconds = 2_500_000;
+
+    draw();
+    expect([timer.created, timer.begun, timer.ended]).toEqual([1, 1, 1]);
+    // Results are only readable a task or more later.
+    expect(getGlassPerfSnapshot().gpu).toEqual({ ms: 0, samples: 0, supported: true });
+
+    draw();
+    expect([timer.created, timer.begun, timer.ended, timer.deleted]).toEqual([2, 2, 2, 1]);
+    expect(getGlassPerfSnapshot().gpu).toEqual({ ms: 2.5, samples: 1, supported: true });
+
+    draw();
+    expect(getGlassPerfSnapshot().gpu).toEqual({ ms: 5, samples: 2, supported: true });
+    compositor.destroy();
+  });
+
+  it("keeps waiting for a result that is not ready, up to a cap of pending queries", () => {
+    const { timer, compositor, draw } = setup({ timerQueries: true });
+    setGlassGpuTimingEnabled(true);
+    timer.resultAvailable = false;
+
+    for (let i = 0; i < 12; i += 1) draw();
+    // Eight queries pending; further flushes go untimed instead of piling up.
+    expect(timer.created).toBe(8);
+    expect(timer.deleted).toBe(0);
+    expect(getGlassPerfSnapshot().gpu.samples).toBe(0);
+
+    timer.resultAvailable = true;
+    draw();
+    expect(getGlassPerfSnapshot().gpu.samples).toBe(8);
+    expect(timer.deleted).toBe(8);
+    expect(timer.created).toBe(9);
+    compositor.destroy();
+  });
+
+  it("throws away measurements when the GPU reports a disjoint", () => {
+    const { timer, compositor, draw } = setup({ timerQueries: true });
+    setGlassGpuTimingEnabled(true);
+    draw();
+    timer.disjoint = true;
+    draw();
+    expect(timer.deleted).toBe(1);
+    expect(getGlassPerfSnapshot().gpu.samples).toBe(0);
+
+    timer.disjoint = false;
+    draw();
+    expect(getGlassPerfSnapshot().gpu.samples).toBe(1);
+    compositor.destroy();
+  });
+
+  it("reports unsupported, and draws normally, without the extension", () => {
+    const { calls, compositor, draw } = setup({ timerQueries: false });
+    setGlassGpuTimingEnabled(true);
+    draw();
+    draw();
+    expect(getGlassPerfSnapshot().gpu).toEqual({ ms: 0, samples: 0, supported: false });
+    expect(count(calls, "beginQuery")).toBe(0);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 2, instances: 2 });
+    compositor.destroy();
+  });
+
+  it("does not time a flush that draws nothing", () => {
+    const { timer, compositor } = setup({ timerQueries: true });
+    setGlassGpuTimingEnabled(true);
+    compositor.flush();
+    expect(timer.created).toBe(0);
+    compositor.destroy();
+  });
+
+  it("forgets queries from a lost context and probes again after restore", () => {
+    const { timer, glCanvas, compositor, draw } = setup({ timerQueries: true });
+    setGlassGpuTimingEnabled(true);
+    draw();
+    glCanvas.dispatchEvent(new Event("webglcontextlost"));
+    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+    // The restore redraw starts a fresh query; the pre-loss one is never read.
+    expect(timer.created).toBe(2);
+    expect(timer.deleted).toBe(0);
+    expect(getGlassPerfSnapshot().gpu.samples).toBe(0);
+    draw();
+    expect(getGlassPerfSnapshot().gpu.samples).toBe(1);
+    compositor.destroy();
+  });
+
+  it("releases pending queries on destroy", () => {
+    const { timer, compositor, draw } = setup({ timerQueries: true });
+    setGlassGpuTimingEnabled(true);
+    timer.resultAvailable = false;
+    draw();
+    draw();
+    compositor.destroy();
+    expect(timer.deleted).toBe(2);
+  });
+
+  it("closes its query even when copying a frame out throws", () => {
+    const stub = createStubGl({ timerQueries: true });
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(stub.gl) })!;
+    let fail = true;
+    const target = createStub2dCanvas(() => {
+      if (fail) throw new Error("copy failed");
+    });
+    const instance = compositor.register({ canvas: target.canvas });
+    setGlassGpuTimingEnabled(true);
+
+    instance.update(makeDrawInput());
+    expect(() => compositor.flush()).toThrow("copy failed");
+    // A query left open would make every later beginQuery a GL error.
+    expect([stub.timer.begun, stub.timer.ended]).toEqual([1, 1]);
+
+    // The compositor is still usable afterwards.
+    fail = false;
+    instance.update(makeDrawInput());
+    compositor.flush();
+    expect([stub.timer.begun, stub.timer.ended]).toEqual([2, 2]);
+    expect(target.drawImageCalls.length).toBe(2);
+    compositor.destroy();
+  });
+
+  it("can be switched off again", () => {
+    const { timer, compositor, draw } = setup({ timerQueries: true });
+    setGlassGpuTimingEnabled(true);
+    draw();
+    setGlassGpuTimingEnabled(false);
+    draw();
+    draw();
+    expect(timer.created).toBe(1);
+    compositor.destroy();
   });
 });
 
@@ -220,5 +1217,111 @@ describe("getSharedGlassCompositor", () => {
     // Exactly one webgl2 context was requested for any number of consumers.
     const webgl2Requests = getContextSpy.mock.calls.filter(([type]) => type === "webgl2");
     expect(webgl2Requests.length).toBe(1);
+  });
+
+  it("re-probes after the retry backoff when creation failed", () => {
+    const now = vi.spyOn(performance, "now").mockReturnValue(10_000);
+    expect(getSharedGlassCompositor()).toBeNull();
+
+    const { gl } = createStubGl();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function getContextMock(
+      this: HTMLCanvasElement,
+      type: string,
+    ) {
+      return type === "webgl2" ? (gl as never) : null;
+    });
+    now.mockReturnValue(12_000);
+    expect(getSharedGlassCompositor()).toBeNull(); // still inside the backoff
+    now.mockReturnValue(15_001);
+    expect(getSharedGlassCompositor()).not.toBeNull();
+  });
+
+  it("stays null once the shared compositor has failed permanently", () => {
+    const { gl } = createStubGl();
+    const canvases: HTMLCanvasElement[] = [];
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function getContextMock(
+      this: HTMLCanvasElement,
+      type: string,
+    ) {
+      if (type !== "webgl2") return null;
+      canvases.push(this);
+      return gl as never;
+    });
+    expect(getSharedGlassCompositor()).not.toBeNull();
+    for (let i = 0; i < 3; i += 1) canvases[0].dispatchEvent(new Event("webglcontextlost"));
+    expect(getSharedGlassCompositor()).toBeNull();
+    expect(canvases.length).toBe(1);
+  });
+
+  describe("with OffscreenCanvas", () => {
+    function stubOffscreenCanvas(getContext: (type: string) => unknown) {
+      const created: Array<{ width: number; height: number }> = [];
+      class FakeOffscreenCanvas extends EventTarget {
+        width: number;
+        height: number;
+        constructor(width: number, height: number) {
+          super();
+          this.width = width;
+          this.height = height;
+          created.push(this);
+        }
+        getContext(type: string) {
+          return getContext(type);
+        }
+      }
+      vi.stubGlobal("OffscreenCanvas", FakeOffscreenCanvas);
+      return created;
+    }
+
+    it("puts the shared context on an OffscreenCanvas when it offers WebGL2", () => {
+      const { gl } = createStubGl();
+      const created = stubOffscreenCanvas((type) => (type === "webgl2" ? gl : null));
+      const domSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext");
+
+      const compositor = getSharedGlassCompositor()!;
+      expect(compositor).not.toBeNull();
+      expect(created.length).toBe(1);
+      expect(domSpy.mock.calls.filter(([type]) => type === "webgl2").length).toBe(0);
+
+      // And that canvas is what gets drawn into and copied from.
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(makeDrawInput());
+      compositor.flush();
+      expect(target.drawImageCalls[0][0]).toBe(created[0]);
+      expect(created[0].width).toBe(CANVAS_STEP);
+    });
+
+    it("falls back to a DOM canvas when the OffscreenCanvas has no WebGL2", () => {
+      const { gl } = createStubGl();
+      stubOffscreenCanvas(() => null);
+      const domSpy = vi
+        .spyOn(HTMLCanvasElement.prototype, "getContext")
+        .mockImplementation(function getContextMock(this: HTMLCanvasElement, type: string) {
+          return type === "webgl2" ? (gl as never) : null;
+        });
+
+      const compositor = getSharedGlassCompositor()!;
+      expect(compositor).not.toBeNull();
+      expect(domSpy.mock.calls.filter(([type]) => type === "webgl2").length).toBe(1);
+
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(makeDrawInput());
+      compositor.flush();
+      expect(target.drawImageCalls[0][0]).toBeInstanceOf(HTMLCanvasElement);
+    });
+
+    it("falls back to a DOM canvas when constructing or querying the OffscreenCanvas throws", () => {
+      const { gl } = createStubGl();
+      stubOffscreenCanvas(() => {
+        throw new Error("not supported");
+      });
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function getContextMock(
+        this: HTMLCanvasElement,
+        type: string,
+      ) {
+        return type === "webgl2" ? (gl as never) : null;
+      });
+      expect(getSharedGlassCompositor()).not.toBeNull();
+    });
   });
 });

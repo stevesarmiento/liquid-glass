@@ -110,6 +110,7 @@ interface GlassUniforms {
   sceneSize: WebGLUniformLocation | null;
   viewportOrigin: WebGLUniformLocation | null;
   viewportSize: WebGLUniformLocation | null;
+  outputRect: WebGLUniformLocation | null;
   lensOrigin: WebGLUniformLocation | null;
   lensSize: WebGLUniformLocation | null;
   radius: WebGLUniformLocation | null;
@@ -294,11 +295,13 @@ export function createWebglGlassRenderer(
 }
 
 /** @internal Shared with the glass compositor. */
-export function getWebgl2Context(canvas: HTMLCanvasElement): WebGL2RenderingContext | null {
+export function getWebgl2Context(
+  canvas: HTMLCanvasElement | OffscreenCanvas,
+): WebGL2RenderingContext | null {
   if (typeof canvas.getContext !== "function") return null;
   let gl: unknown = null;
   try {
-    gl = canvas.getContext("webgl2", {
+    gl = (canvas as HTMLCanvasElement).getContext("webgl2", {
       alpha: true,
       premultipliedAlpha: true,
       antialias: false,
@@ -381,6 +384,7 @@ export function createResources(gl: WebGL2RenderingContext): GlResources {
       sceneSize: gl.getUniformLocation(glassProgram, "u_sceneSize"),
       viewportOrigin: gl.getUniformLocation(glassProgram, "u_viewportOrigin"),
       viewportSize: gl.getUniformLocation(glassProgram, "u_viewportSize"),
+      outputRect: gl.getUniformLocation(glassProgram, "u_outputRect"),
       lensOrigin: gl.getUniformLocation(glassProgram, "u_lensOrigin"),
       lensSize: gl.getUniformLocation(glassProgram, "u_lensSize"),
       radius: gl.getUniformLocation(glassProgram, "u_radius"),
@@ -638,7 +642,10 @@ export function uploadMapTexture(gl: WebGL2RenderingContext, texture: WebGLTextu
 
 /**
  * @internal Shared with the glass compositor, which passes pooled map
- * textures instead of the per-renderer `r.mapTexture`.
+ * textures instead of the per-renderer `r.mapTexture`, and an origin
+ * (`originX`, `originY`: GL window coordinates, y up, device pixels) so many
+ * instances can be drawn into separate regions of one canvas. The pass fills
+ * exactly that `outW` × `outH` region and nothing outside it.
  */
 export function drawGlassPass(
   gl: WebGL2RenderingContext,
@@ -648,6 +655,8 @@ export function drawGlassPass(
   outW: number,
   outH: number,
   mapTexture: WebGLTexture = r.mapTexture,
+  originX = 0,
+  originY = 0,
 ): void {
   const startedAt = glassNow();
   const lens = input.lens;
@@ -667,7 +676,7 @@ export function drawGlassPass(
   const radius = Math.max(0, Math.min(geometry.radius, geometry.width / 2, geometry.height / 2));
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.viewport(0, 0, outW, outH);
+  gl.viewport(originX, originY, outW, outH);
   gl.disable(gl.BLEND);
   gl.useProgram(r.glassProgram);
   gl.bindVertexArray(r.vao);
@@ -682,6 +691,7 @@ export function drawGlassPass(
   gl.uniform2f(r.glassUniforms.sceneSize, Math.max(1e-6, input.sceneWidth), Math.max(1e-6, input.sceneHeight));
   gl.uniform2f(r.glassUniforms.viewportOrigin, viewport.left, viewport.top);
   gl.uniform2f(r.glassUniforms.viewportSize, viewport.width, viewport.height);
+  gl.uniform4f(r.glassUniforms.outputRect, originX, originY, outW, outH);
   gl.uniform2f(r.glassUniforms.lensOrigin, geometry.left, geometry.top);
   gl.uniform2f(r.glassUniforms.lensSize, Math.max(1e-6, geometry.width), Math.max(1e-6, geometry.height));
   gl.uniform1f(r.glassUniforms.radius, radius);

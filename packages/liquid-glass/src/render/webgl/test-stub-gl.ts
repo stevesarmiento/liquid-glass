@@ -5,8 +5,25 @@ import { vi } from "vitest";
  * assert renderer/compositor behavior without a real GL context (jsdom has
  * none). Mirrors the stub in webgl-renderer.test.ts.
  */
-export function createStubGl() {
+export interface StubGlOptions {
+  /** Expose `EXT_disjoint_timer_query_webgl2` and the query methods. */
+  timerQueries?: boolean;
+}
+
+export function createStubGl(options: StubGlOptions = {}) {
   const calls: string[] = [];
+  /** Arguments of every `gl.viewport` call, in order. */
+  const viewports: number[][] = [];
+  /** Timer-query state the test can steer. */
+  const timer = {
+    resultAvailable: true,
+    disjoint: false,
+    resultNanoseconds: 2_000_000,
+    created: 0,
+    begun: 0,
+    ended: 0,
+    deleted: 0,
+  };
   const record =
     (name: string) =>
     (..._args: unknown[]) => {
@@ -38,6 +55,8 @@ export function createStubGl() {
     "COLOR_BUFFER_BIT",
     "UNPACK_FLIP_Y_WEBGL",
     "UNPACK_PREMULTIPLY_ALPHA_WEBGL",
+    "QUERY_RESULT",
+    "QUERY_RESULT_AVAILABLE",
   ] as const;
   const gl: Record<string, unknown> = {};
   constants.forEach((name, index) => {
@@ -85,18 +104,51 @@ export function createStubGl() {
     uniform3f: record("uniform3f"),
     uniform4f: record("uniform4f"),
     uniform1fv: record("uniform1fv"),
-    viewport: record("viewport"),
+    viewport: (...args: number[]) => {
+      calls.push("viewport");
+      viewports.push(args);
+    },
     disable: record("disable"),
     drawArrays: record("drawArrays"),
     clearColor: record("clearColor"),
     clear: record("clear"),
     isContextLost: () => contextLost,
-    getExtension: (name: string) =>
-      name === "WEBGL_lose_context" ? { loseContext: record("loseContext") } : null,
+    getExtension: (name: string) => {
+      if (name === "WEBGL_lose_context") return { loseContext: record("loseContext") };
+      if (name === "EXT_disjoint_timer_query_webgl2" && options.timerQueries) {
+        return { TIME_ELAPSED_EXT: 0x88bf, GPU_DISJOINT_EXT: 0x8fbb };
+      }
+      return null;
+    },
   });
+  if (options.timerQueries) {
+    Object.assign(gl, {
+      createQuery: () => {
+        timer.created += 1;
+        return { id: timer.created };
+      },
+      beginQuery: () => {
+        calls.push("beginQuery");
+        timer.begun += 1;
+      },
+      endQuery: () => {
+        calls.push("endQuery");
+        timer.ended += 1;
+      },
+      deleteQuery: () => {
+        calls.push("deleteQuery");
+        timer.deleted += 1;
+      },
+      getQueryParameter: (_query: unknown, name: number) =>
+        name === gl.QUERY_RESULT_AVAILABLE ? timer.resultAvailable : timer.resultNanoseconds,
+      getParameter: (name: number) => (name === 0x8fbb ? timer.disjoint : null),
+    });
+  }
   return {
     gl: gl as unknown as WebGL2RenderingContext,
     calls,
+    viewports,
+    timer,
     setContextLost(value: boolean) {
       contextLost = value;
     },
@@ -113,18 +165,48 @@ export function createStubGlCanvas(gl: WebGL2RenderingContext): HTMLCanvasElemen
 }
 
 /** A jsdom canvas with a recording 2D context (blit target). */
-export function createStub2dCanvas(): { canvas: HTMLCanvasElement; drawImageCalls: unknown[][] } {
+export function createStub2dCanvas(onDrawImage?: () => void): {
+  canvas: HTMLCanvasElement;
+  drawImageCalls: unknown[][];
+  /** `globalCompositeOperation` at the time of each `drawImage`. */
+  compositeAtDraw: string[];
+  clearRect: ReturnType<typeof vi.fn>;
+} {
   const canvas = document.createElement("canvas");
   const drawImageCalls: unknown[][] = [];
+  const compositeAtDraw: string[] = [];
+  const clearRect = vi.fn();
+  let composite = "source-over";
   const ctx2d = {
     canvas,
-    clearRect: vi.fn(),
+    clearRect,
+    get globalCompositeOperation() {
+      return composite;
+    },
+    set globalCompositeOperation(value: string) {
+      composite = value;
+    },
     drawImage: (...args: unknown[]) => {
       drawImageCalls.push(args);
+      compositeAtDraw.push(composite);
+      onDrawImage?.();
     },
   } as unknown as CanvasRenderingContext2D;
+  // A real canvas resets its context state when resized; mirror that so tests
+  // catch a compositor that forgets to re-apply "copy".
+  for (const axis of ["width", "height"] as const) {
+    let value = axis === "width" ? 300 : 150;
+    Object.defineProperty(canvas, axis, {
+      configurable: true,
+      get: () => value,
+      set: (next: number) => {
+        value = next;
+        composite = "source-over";
+      },
+    });
+  }
   vi.spyOn(canvas, "getContext").mockImplementation((type: string) =>
     type === "2d" ? (ctx2d as never) : null,
   );
-  return { canvas, drawImageCalls };
+  return { canvas, drawImageCalls, compositeAtDraw, clearRect };
 }

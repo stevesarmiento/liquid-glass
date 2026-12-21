@@ -6,13 +6,20 @@ import { makeMergedInput, makeRectInput, makeScene } from "./fixtures";
 
 /**
  * Compositor throughput benchmark (not an assertion suite): run with
- * `bun run bench:compositor`. Reports wall-clock ms per frame for N glass
+ * `bun run bench:browser`. Reports wall-clock ms per frame for N glass
  * instances updated in the same task, including the GPU work (the run ends
  * with a readback that waits for everything queued).
  *
  * "static" frames reuse the scene (blur cache can hit); "moving" frames bump
  * the scene key every frame, like a slider drag repainting its source.
+ *
+ * Each scenario runs on both kinds of shared canvas: "offscreen" (the
+ * default) and "dom" (the fallback for browsers without WebGL2 on
+ * OffscreenCanvas). `LG_BROWSER=webkit bun run bench:browser` runs it in
+ * WebKit; note WebKit's clock is coarse (1 ms), so small rows are noisy.
  */
+
+type SharedCanvasKind = "offscreen" | "dom";
 
 interface Scenario {
   label: string;
@@ -55,13 +62,27 @@ const scenarios: Scenario[] = [
   },
 ];
 
+const taskChannel = new MessageChannel();
+function nextTask(): Promise<void> {
+  return new Promise((resolve) => {
+    taskChannel.port1.onmessage = () => resolve();
+    taskChannel.port2.postMessage(null);
+  });
+}
+
 function waitForGpu(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext("2d")!;
   ctx.getImageData(0, 0, 1, 1);
 }
 
-async function runScenario(scenario: Scenario, moving: boolean): Promise<{ submit: number; total: number }> {
-  const compositor = createGlassCompositor();
+async function runScenario(
+  scenario: Scenario,
+  moving: boolean,
+  kind: SharedCanvasKind,
+): Promise<{ submit: number; total: number }> {
+  const compositor = createGlassCompositor({
+    canvas: kind === "offscreen" ? new OffscreenCanvas(1, 1) : document.createElement("canvas"),
+  });
   if (!compositor) throw new Error("compositor unavailable");
   const targets = Array.from({ length: scenario.instances }, () => document.createElement("canvas"));
   const instances = targets.map((canvas) => compositor.register({ canvas }));
@@ -89,9 +110,12 @@ async function runScenario(scenario: Scenario, moving: boolean): Promise<{ submi
           : { ...base, sceneKey: "static" },
       );
     }
-    // One task per frame, like a rAF tick: lets a batching compositor flush.
+    // The batching compositor flushes in a microtask.
     await Promise.resolve();
     submit += performance.now() - t0;
+    // One task per frame, like a rAF tick, so the browser can do its
+    // between-task housekeeping (a tight loop inside one task cannot).
+    await nextTask();
   }
   waitForGpu(targets[0]);
   const total = performance.now() - started;
@@ -101,19 +125,21 @@ async function runScenario(scenario: Scenario, moving: boolean): Promise<{ submi
 
 it("compositor throughput", async () => {
   const rows: string[] = [];
-  for (const scenario of scenarios) {
-    for (const moving of [false, true]) {
-      // Best of 3 to shed scheduler noise.
-      let best = { submit: Infinity, total: Infinity };
-      for (let run = 0; run < 3; run += 1) {
-        const result = await runScenario(scenario, moving);
-        if (result.total < best.total) best = result;
+  for (const kind of ["offscreen", "dom"] as const) {
+    for (const scenario of scenarios) {
+      for (const moving of [false, true]) {
+        // Best of 3 to shed scheduler noise.
+        let best = { submit: Infinity, total: Infinity };
+        for (let run = 0; run < 3; run += 1) {
+          const result = await runScenario(scenario, moving, kind);
+          if (result.total < best.total) best = result;
+        }
+        rows.push(
+          `${kind.padEnd(10)} ${scenario.label.padEnd(28)} ${(moving ? "moving" : "static").padEnd(7)} ` +
+            `submit ${best.submit.toFixed(3).padStart(7)} ms/frame   total ${best.total.toFixed(3).padStart(7)} ms/frame`,
+        );
       }
-      rows.push(
-        `${scenario.label.padEnd(28)} ${(moving ? "moving" : "static").padEnd(7)} ` +
-          `submit ${best.submit.toFixed(3).padStart(7)} ms/frame   total ${best.total.toFixed(3).padStart(7)} ms/frame`,
-      );
     }
   }
   console.log(`\nCOMPOSITOR BENCH (${FRAMES} frames, best of 3)\n${rows.join("\n")}\n`);
-}, 120_000);
+}, 600_000);

@@ -1,5 +1,9 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import { getGlassPerfSnapshot, type GlassPerfSnapshot } from "liquid-glass";
+import {
+  getGlassPerfSnapshot,
+  setGlassGpuTimingEnabled,
+  type GlassPerfSnapshot,
+} from "liquid-glass";
 
 import { formatPerfOverlay } from "./perfOverlayText";
 
@@ -39,9 +43,14 @@ export function PerfOverlay() {
       setText(formatPerfOverlay(last.snap, snap, (at - last.at) / 1000));
     };
 
+    // GPU timer queries are opt-in; only pay for them while the overlay is up.
+    setGlassGpuTimingEnabled(true);
     tick();
     const id = window.setInterval(tick, POLL_MS);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      setGlassGpuTimingEnabled(false);
+    };
   }, []);
 
   return (

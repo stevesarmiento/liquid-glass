@@ -82,6 +82,9 @@ uniform sampler2D u_map;
 uniform vec2 u_sceneSize;
 uniform vec2 u_viewportOrigin;
 uniform vec2 u_viewportSize;
+// Rectangle this pass draws into, in framebuffer pixels: xy = bottom-left
+// corner (the GL viewport origin), zw = size.
+uniform vec4 u_outputRect;
 uniform vec2 u_lensOrigin;
 uniform vec2 u_lensSize;
 uniform float u_radius;
@@ -124,7 +127,6 @@ uniform float u_innerLightRadius; // falloff radius in px
 uniform vec4 u_shadowColor;      // straight alpha; a = 0 disables the shadow
 uniform vec2 u_shadowOffset;     // CSS px offset the shadow is cast toward
 uniform float u_shadowBlur;      // px fade of the shadow past the blob edge
-in vec2 v_uv;
 out vec4 o_color;
 
 // Same SDF as the engine's roundedRectSdf (src/engine/ts-engine.ts).
@@ -134,9 +136,14 @@ float roundedRectSdf(vec2 p, vec2 halfSize, float radius) {
 }
 
 void main() {
-  // v_uv has v=0 at the bottom of the output framebuffer; CSS-space scene
+  // Position inside the output rectangle, from the exact pixel centre rather
+  // than an interpolated varying: the subtraction is exact, so a draw comes
+  // out bit-identical wherever its rectangle sits in the framebuffer (the
+  // shared compositor packs many draws into one canvas).
+  vec2 uv = (gl_FragCoord.xy - u_outputRect.xy) / u_outputRect.zw;
+  // uv has v=0 at the bottom of the output rectangle; CSS-space scene
   // coordinates run top-down, so flip y once here.
-  vec2 cssPos = u_viewportOrigin + vec2(v_uv.x, 1.0 - v_uv.y) * u_viewportSize;
+  vec2 cssPos = u_viewportOrigin + vec2(uv.x, 1.0 - uv.y) * u_viewportSize;
   vec2 local = cssPos - u_lensOrigin;
   vec2 halfSize = u_lensSize * 0.5;
   // Compute the rect SDF mask unconditionally so fwidth stays in uniform
