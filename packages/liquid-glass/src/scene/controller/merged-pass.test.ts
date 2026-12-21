@@ -394,6 +394,28 @@ describe("createMergedPass", () => {
       expect(keyOf(stateFor({ tint: "clear" }))).not.toBe(keyOf(stateFor()));
     });
 
+    it("changes when the tint is taken away, even when nothing else moves", () => {
+      // No shadow, so the region is the same with and without the tint: the
+      // chrome is the only thing that differs.
+      const tint = { color: "#6fd7d0", shadowOpacity: 0 };
+      const overlays = fakeOverlays(fakeImage());
+      const pass = create(overlays);
+      const lastKey = () =>
+        renderer === "webgl" ? overlays.drawWebgl.mock.lastCall![0] : overlays.drawCpu.mock.lastCall![0];
+
+      pass.apply(stateFor({ tint }), target, renderer);
+      const tinted = lastKey();
+      pass.apply(stateFor(), target, renderer);
+      const bare = lastKey();
+
+      expect(bare).not.toBe(tinted);
+      // The same key as a pass that never had a tint: there is nothing left of it.
+      expect(bare).toBe(keyOf(stateFor()));
+      // And back on.
+      pass.apply(stateFor({ tint }), target, renderer);
+      expect(lastKey()).toBe(tinted);
+    });
+
     it("changes with the image", () => {
       expect(keyOf(stateFor(), fakeImage("other.png"))).not.toBe(keyOf(stateFor()));
     });

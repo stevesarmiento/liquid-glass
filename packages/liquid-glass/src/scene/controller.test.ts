@@ -719,6 +719,54 @@ describe("LiquidGlassController", () => {
       controller.destroy();
     });
 
+    it("redraws without the chrome when the tint is taken away and nothing else changes", () => {
+      const uniforms: string[] = [];
+      const twoD = { clearRect: vi.fn(), putImageData: vi.fn() };
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+        (type: string) => (type === "webgl2" ? stubWebgl2(uniforms) : twoD) as never,
+      );
+      class FakeImage {
+        decoding = "";
+        src = "";
+        currentSrc = "";
+        complete = true;
+        naturalWidth = 64;
+        naturalHeight = 48;
+        onload: (() => void) | null = null;
+      }
+      vi.stubGlobal("Image", FakeImage);
+
+      const { container, source, target } = createMergedFixture();
+      const controller = createLiquidGlassController({
+        container,
+        source,
+        target,
+        mode: "target",
+        engine: createTsLiquidGlassEngine(),
+        renderer: "auto",
+        sourceImageUrl: "/image.jpg",
+        lens: { mapSize: 32 },
+        lenses: MERGED_LENSES,
+        // No shadow: the merged region is the same with and without the
+        // tint, so the chrome is the only thing that changes below.
+        tint: { color: "#6fd7d0", opacity: 0.3, shadowOpacity: 0 },
+      });
+      controller.update({});
+      flushFrame();
+      const draws = () => uniforms.filter((entry) => entry === "draw:merged").length;
+      expect(draws()).toBe(1);
+      expect(uniforms).toContain(`uniform4f:u_tintColor=${111 / 255},${215 / 255},${208 / 255},0.3`);
+
+      controller.update({ tint: undefined });
+      flushFrame();
+
+      expect(draws()).toBe(2);
+      // The fill is gone from the last draw.
+      const fills = uniforms.filter((entry) => entry.startsWith("uniform4f:u_tintColor="));
+      expect(fills[fills.length - 1]).toBe("uniform4f:u_tintColor=0,0,0,0");
+      controller.destroy();
+    });
+
     it("maps a custom tint with an opaque highlight into interior glow uniforms", () => {
       const uniforms: string[] = [];
       const twoD = { clearRect: vi.fn(), putImageData: vi.fn() };

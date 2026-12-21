@@ -184,4 +184,18 @@ describe("createChromeCache", () => {
     expect(cache.resolve(undefined)).toBeUndefined();
     expect(cache.key).toBe("");
   });
+
+  it("names no chrome once the tint is taken away, and the chrome again when it is back", () => {
+    const cache = createChromeCache();
+    const first = cache.resolve(BASE);
+
+    expect(cache.resolve(undefined)).toBeUndefined();
+    // The key says what the last resolve gave, so a draw keyed on it sees
+    // the chrome go.
+    expect(cache.key).toBe("");
+
+    // The parsed chrome was kept: the same tint coming back costs nothing.
+    expect(cache.resolve(BASE)).toBe(first);
+    expect(cache.key).toBe(chromeKey(BASE));
+  });
 });

@@ -132,23 +132,30 @@ export interface ChromeCache {
    * re-parse CSS colour strings.
    */
   resolve(tint: GlassTint | undefined): WebglGlassChrome | undefined;
-  /** Key of the chrome parsed last ("" before the first). */
+  /**
+   * Names what the last `resolve` returned: the chrome's key, or "" for no
+   * chrome. Part of the merged draw key, so taking the tint away redraws.
+   */
   readonly key: string;
 }
 
 export function createChromeCache(): ChromeCache {
   let cached: { key: string; chrome: WebglGlassChrome } | null = null;
+  let key = "";
 
   return {
     resolve(tint) {
-      if (!tint) return undefined;
-      const key = chromeKey(tint);
-      if (cached?.key === key) return cached.chrome;
-      cached = { key, chrome: chromeFromTint(tint) };
+      if (!tint) {
+        // The parsed chrome stays cached for when the tint comes back.
+        key = "";
+        return undefined;
+      }
+      key = chromeKey(tint);
+      if (cached?.key !== key) cached = { key, chrome: chromeFromTint(tint) };
       return cached.chrome;
     },
     get key() {
-      return cached?.key ?? "";
+      return key;
     },
   };
 }
