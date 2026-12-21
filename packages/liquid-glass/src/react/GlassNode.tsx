@@ -10,25 +10,22 @@ import {
 } from "react";
 
 import { getSharedLiquidGlassEngine } from "../engine/create-engine";
-import { DEFAULT_LENS_PARAMS, autoMapSize, normalizeLensParams } from "../engine/defaults";
 import { getCachedDisplacementMap } from "../engine/map-cache";
-import {
-  clampScalesForMap,
-  computeLensMapTexelSlope,
-  type MapTexelSlope,
-} from "../engine/map-slope";
+import { clampScalesForMap, computeLensMapTexelSlope, type MapTexelSlope } from "../engine/map-slope";
 import { colorMatrixStringForScale, mapKey } from "../engine/ts-engine";
 import type { LensParams, LiquidGlassEngineMode } from "../engine/types";
 import { getGlassFilterBleed, getGlassFilterPrimitiveVersion } from "../render/svg/filter-version";
 import {
-  renderLocalGlassCanvas,
-  type GlassCanvasSource,
-  type GlassRendererMode,
-} from "../render/cpu/local-canvas";
-import { getSharedGlassCompositor, type GlassCompositorInstance } from "../render/compositor";
+  nodeSceneKey,
+  nodeSurfaceVariables,
+  nodeUsesWebgl,
+  resolveNodeLens,
+  resolveNodeRenderer,
+} from "../node/derive";
+import { createGlassNodePainter, type GlassNodePainter } from "../node/painter";
+import type { GlassCanvasSource, GlassRendererMode } from "../render/cpu/local-canvas";
 import { getCachedDisplacementMapPngUrl } from "../render/svg/map-url-cache";
 import { countGlassDraw } from "../scene/perf-stats";
-import { buildLocalGlassDrawInput } from "../render/webgl/local";
 import {
   resolveGlassTint,
   withTintBackgroundAlpha,
@@ -135,14 +132,13 @@ export function GlassNode({
   const id = useId();
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const webglRef = useRef<GlassNodeWebglState | null>(null);
+  const painterRef = useRef<GlassNodePainter | null>(null);
   const isSafari = useIsSafari();
   const prefersReducedTransparency = usePrefersReducedTransparency();
   const qualityLevel = useGlassQualityLevel(adaptiveQuality);
   // Quality level 3 reuses the reduced-transparency fallback verbatim:
   // surface chrome + tint, no refraction.
-  const reducedTransparency =
-    (respectReducedTransparency && prefersReducedTransparency) || qualityLevel >= 3;
+  const reducedTransparency = (respectReducedTransparency && prefersReducedTransparency) || qualityLevel >= 3;
   const gateActive = useRenderGate(rootRef, { enabled: pauseOffscreen });
   const [readyVersion, setReadyVersion] = useState(0);
   const [mapUrl, setMapUrl] = useState("");
@@ -159,29 +155,29 @@ export function GlassNode({
   // device pixels — small controls get proportionally small (cheap) maps.
   // Adaptive quality: L1+ halves the auto map size, L2+ drops chromatic
   // separation (one refraction sample instead of three).
-  const lens = useMemo(() => {
-    const input = lensInput ?? {};
-    const quality = qualityLevel >= 2 ? { chroma: 0 } : null;
-    if (input.mapSize !== undefined) return normalizeLensParams({ ...input, ...quality });
-    const pixelRatio = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-    const width = input.width ?? DEFAULT_LENS_PARAMS.width;
-    const height = input.height ?? DEFAULT_LENS_PARAMS.height;
-    const mapSize = Math.max(
-      32,
-      autoMapSize(width, height, pixelRatio) / (qualityLevel >= 1 ? 2 : 1),
-    );
-    return normalizeLensParams({ ...input, ...quality, mapSize });
-  }, [JSON.stringify(lensInput ?? {}), qualityLevel]);
+  const lens = useMemo(
+    () =>
+      resolveNodeLens(
+        lensInput,
+        qualityLevel,
+        typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1,
+      ),
+    [JSON.stringify(lensInput ?? {}), qualityLevel],
+  );
   // Map-lookup lens: quantized during resize bursts, exact after settle.
   // Geometry (feImage rect, canvas size, filter region) always uses `lens`.
   const mapLens = useTransientMapLens(lens, resizeSettleMs);
   const baseTint = useMemo(() => resolveGlassTint(tintInput), [JSON.stringify(tintInput)]);
   const tint = reducedTransparency ? withTintBackgroundAlpha(baseTint, 0.85) : baseTint;
-  const activeRenderer = resolveRenderer({ renderer, isSafari, hasCanvasSource: Boolean(drawSource), hasSvgSource: Boolean(sourceChildren) });
+  const activeRenderer = resolveNodeRenderer({
+    renderer,
+    isSafari,
+    hasCanvasSource: Boolean(drawSource),
+    hasSvgSource: Boolean(sourceChildren),
+  });
   // On the canvas path, "auto"/"webgl" try the GPU first and fall back to the
   // CPU canvas when WebGL2 is unavailable or the context is lost.
-  const useWebglBackend =
-    activeRenderer === "canvas" && !webglFailed && (renderer === "auto" || renderer === "webgl");
+  const useWebglBackend = nodeUsesWebgl(activeRenderer, renderer, webglFailed);
   const canRender = !disabled && !reducedTransparency && sourceWidth > 0 && sourceHeight > 0;
   const filterBleed = getGlassFilterBleed(lens);
   const filterWidth = sourceWidth + filterBleed * 2;
@@ -292,13 +288,7 @@ export function GlassNode({
 
   // Release the shared-compositor registration on unmount (the page-level
   // GL context and programs stay alive for other glass nodes).
-  useEffect(
-    () => () => {
-      webglRef.current?.instance.destroy();
-      webglRef.current = null;
-    },
-    [],
-  );
+  useEffect(() => () => painterRef.current?.release(), []);
 
   // The draw callback lives in a ref so the draw effect can key on the
   // CONTENT version (`sourceVersion`) instead of the closure's identity while
@@ -316,82 +306,33 @@ export function GlassNode({
     const source = drawSourceRef.current;
     if (!canRender || activeRenderer !== "canvas" || !source || !canvasRef.current) return;
     const canvas = canvasRef.current;
-    // Lets the GPU path skip the source redraw + scene upload + blur when the
-    // content is unchanged. lensX/lensY are folded in because they are part
-    // of the draw metrics a source may legitimately read.
-    const sceneKey =
-      sourceVersion !== undefined
-        ? `v:${sourceVersion}|${lensX},${lensY}|z:${sourceZoom}`
-        : undefined;
-
-    if (useWebglBackend) {
-      let entry = webglRef.current;
-      if (entry && entry.canvas !== canvas) {
-        entry.instance.destroy();
-        entry = null;
-        webglRef.current = null;
-      }
-      if (!entry) {
-        // One page-level GL context shared by every glass node; this node
-        // only registers a blit target on it. Null = no WebGL2 (or the
-        // compositor failed permanently) -> CPU canvas path.
-        const compositor = getSharedGlassCompositor();
-        const instance = compositor?.register({
-          canvas,
-          onFallback: () => setWebglFailed(true),
-        });
-        if (!instance) {
-          setWebglFailed(true);
-          return;
-        }
-        entry = { canvas, instance, sceneCanvas: document.createElement("canvas") };
-        webglRef.current = entry;
-      }
-      const build = buildLocalGlassDrawInput({
-        sceneCanvas: entry.sceneCanvas,
-        engine,
-        lens,
-        mapLens: mapLens === lens ? undefined : mapLens,
-        sourceWidth,
-        sourceHeight,
-        lensX,
-        lensY,
-        source,
-        sceneKey,
-        sourceZoom,
-      });
-      const rendered = build !== null && entry.instance.update(build.input);
-      if (rendered && build) {
-        canvas.style.width = `${build.cssWidth}px`;
-        canvas.style.height = `${build.cssHeight}px`;
-        return;
-      }
-      // Compositor could not render (no 2D scratch context, lost/failed GL).
-      // The visible canvas only ever held a 2D context, so the CPU path can
-      // reuse it directly.
-      entry.instance.destroy();
-      webglRef.current = null;
-      setWebglFailed(true);
-      return;
-    }
-
-    // Release any compositor registration left over from the webgl backend.
-    if (webglRef.current) {
-      webglRef.current.instance.destroy();
-      webglRef.current = null;
-    }
-    renderLocalGlassCanvas({
-      canvas,
+    // The shared painter (also behind the vanilla createGlassNode) draws
+    // through the page's one GL context, or per pixel on the CPU.
+    const painter = (painterRef.current ??= createGlassNodePainter({
+      onFallback: () => setWebglFailed(true),
+    }));
+    const paint = {
       engine,
       lens,
-      mapLens: mapLens === lens ? undefined : mapLens,
+      mapLens,
       sourceWidth,
       sourceHeight,
       lensX,
       lensY,
       source,
+      // Lets the GPU path skip the source redraw + scene upload + blur when
+      // the content is unchanged.
+      sceneKey: nodeSceneKey(sourceVersion, lensX, lensY, sourceZoom),
       sourceZoom,
-    });
+    };
+
+    if (useWebglBackend) {
+      // No WebGL2, or the compositor could not render: the visible canvas
+      // only ever held a 2D context, so the CPU path reuses it directly.
+      if (!painter.paintWebgl(canvas, paint)) setWebglFailed(true);
+      return;
+    }
+    painter.paintCpu(canvas, paint);
   }, [
     activeRenderer,
     canRender,
@@ -473,21 +414,7 @@ export function GlassNode({
         shape="pill"
         style={
           {
-            "--lg-glass-bg": tint.background,
-            "--lg-glass-border": tint.border,
-            "--lg-glass-highlight": tint.highlight,
-            "--lg-glass-highlight-width": formatHighlightPosition(tint.highlightWidth),
-            "--lg-glass-highlight-height": formatHighlightPosition(tint.highlightHeight),
-            "--lg-glass-highlight-core": formatHighlightPosition(tint.highlightCore),
-            "--lg-glass-highlight-spread": formatHighlightPosition(tint.highlightSpread),
-            "--lg-glass-highlight-rotation": formatHighlightRotation(tint.highlightRotation),
-            "--lg-glass-highlight-x": formatHighlightPosition(tint.highlightX),
-            "--lg-glass-highlight-y": formatHighlightPosition(tint.highlightY),
-            "--lg-glass-radius": formatCssLength(lens.radius),
-            "--lg-glass-shine-blur": `${Math.max(2, Math.min(10, Math.min(lens.width, lens.height) * 0.15))}px`,
-            "--lg-glass-saturation": tint.saturation,
-            "--lg-glass-shadow": tint.shadow,
-            "--lg-glass-surface-blur": formatCssLength(surfaceBlur),
+            ...nodeSurfaceVariables(tint, lens, surfaceBlur),
             borderRadius: lens.radius,
           } as CSSProperties
         }
@@ -552,11 +479,7 @@ function LocalSvgFilter({
             type="matrix"
             values={colorMatrixStringForScale(scaleX, scaleY)}
           />
-          <feGaussianBlur
-            in="SourceGraphic"
-            result="blurredSource"
-            stdDeviation={String(lens.blur * 0.18)}
-          />
+          <feGaussianBlur in="SourceGraphic" result="blurredSource" stdDeviation={String(lens.blur * 0.18)} />
           <feDisplacementMap
             in="blurredSource"
             in2="scaledMap"
@@ -639,44 +562,6 @@ function LocalSvgFilter({
   );
 }
 
-interface GlassNodeWebglState {
-  canvas: HTMLCanvasElement;
-  instance: GlassCompositorInstance;
-  sceneCanvas: HTMLCanvasElement;
-}
-
-function resolveRenderer({
-  renderer,
-  isSafari,
-  hasCanvasSource,
-  hasSvgSource,
-}: {
-  renderer: GlassRendererMode;
-  isSafari: boolean;
-  hasCanvasSource: boolean;
-  hasSvgSource: boolean;
-}): "svg" | "canvas" {
-  if (renderer === "svg") return "svg";
-  // "webgl" renders into the canvas slot; the backend choice happens in the
-  // draw effect (GPU first, CPU fallback).
-  if (renderer === "canvas" || renderer === "webgl") return "canvas";
-  if (isSafari && hasCanvasSource) return "canvas";
-  if (hasSvgSource) return "svg";
-  return "canvas";
-}
-
 function sanitizeId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, "");
-}
-
-function formatCssLength(value: number | string): string {
-  return typeof value === "number" ? `${Math.max(0, value)}px` : value;
-}
-
-function formatHighlightPosition(value: number): string {
-  return `${Math.round(value * 1000) / 10}%`;
-}
-
-function formatHighlightRotation(value: number): string {
-  return `${Math.round(value * 100) / 100}deg`;
 }

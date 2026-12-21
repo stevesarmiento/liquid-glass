@@ -1,18 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { normalizeLensParams, quantizeLensSizeUp } from "../engine/defaults";
 import type { ResolvedLensParams } from "../engine/types";
+import {
+  DEFAULT_RESIZE_SETTLE_MS,
+  createTransientLensState,
+  mapLensAtSize,
+  transientMapSize,
+  type TransientLensState,
+} from "../node/transient-lens";
 import { countMapSettleRebuild, countMapTransientHold } from "../scene/perf-stats";
 
-/** Quiet time after the last size change before regenerating at exact size. */
-export const DEFAULT_RESIZE_SETTLE_MS = 120;
-
-interface TransientState {
-  width: number;
-  height: number;
-  lastChangeAt: number;
-  transient: boolean;
-}
+export { DEFAULT_RESIZE_SETTLE_MS };
 
 function now(): number {
   return typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -39,34 +37,17 @@ export function useTransientMapLens(
   settleMs: number = DEFAULT_RESIZE_SETTLE_MS,
 ): ResolvedLensParams {
   const [, setSettledTick] = useState(0);
-  const stateRef = useRef<TransientState | null>(null);
-  stateRef.current ??= {
-    width: lens.width,
-    height: lens.height,
-    lastChangeAt: -Infinity,
-    transient: false,
-  };
-  const state = stateRef.current;
+  const stateRef = useRef<TransientLensState | null>(null);
+  stateRef.current ??= createTransientLensState(lens.width, lens.height);
 
-  // Render-phase burst detection; comparison-guarded so StrictMode's double
-  // render (same lens) never re-enters this branch.
-  if (settleMs > 0 && (lens.width !== state.width || lens.height !== state.height)) {
-    const at = now();
-    state.transient = at - state.lastChangeAt < settleMs;
-    state.lastChangeAt = at;
-    state.width = lens.width;
-    state.height = lens.height;
-  }
-  const transient = settleMs > 0 && state.transient;
-  const quantizedWidth = transient ? quantizeLensSizeUp(lens.width) : lens.width;
-  const quantizedHeight = transient ? quantizeLensSizeUp(lens.height) : lens.height;
+  // Render-phase burst detection; comparison-guarded (inside `observe`) so
+  // StrictMode's double render (same lens) never counts as a second change.
+  const transient = stateRef.current.observe(lens.width, lens.height, now(), settleMs);
+  const size = transientMapSize(lens, transient);
 
   const mapLens = useMemo(
-    () =>
-      quantizedWidth === lens.width && quantizedHeight === lens.height
-        ? lens
-        : normalizeLensParams({ ...lens, width: quantizedWidth, height: quantizedHeight }),
-    [lens, quantizedWidth, quantizedHeight],
+    () => mapLensAtSize(lens, size.width, size.height),
+    [lens, size.width, size.height],
   );
 
   // Settle timer: after `settleMs` without a size change, drop back to the
@@ -74,9 +55,7 @@ export function useTransientMapLens(
   useEffect(() => {
     if (settleMs <= 0 || !stateRef.current?.transient) return;
     const id = setTimeout(() => {
-      const current = stateRef.current;
-      if (!current?.transient) return;
-      current.transient = false;
+      if (!stateRef.current?.settle()) return;
       countMapSettleRebuild();
       setSettledTick((tick) => tick + 1);
     }, settleMs);
