@@ -90,7 +90,10 @@ Glass cost scales with animated pixels, not element count. The invariants:
 - **Repaints are keyed by content, not closure identity.** GlassNode's
   `sourceVersion` prop decouples redraws from React render identity; it also
   feeds the local `sceneKey` so the GPU blur and even the source draw callback
-  are skipped for unchanged content. Press tweens quantize the glow term
+  are skipped for unchanged content. Every compositor instance keeps its own
+  blurred backdrop texture (64 MB cap, least recently drawn released first),
+  so that skip holds on a screen full of controls, not only for the one drawn
+  last. Press tweens quantize the glow term
   (`boostLens({ glowSteps })`) so a press touches a bounded set of cached maps
   while scale stays continuous via uniforms.
 - **Idle is free.** Renderers draw on demand only; the controller skips

@@ -7,7 +7,7 @@ import {
   type GlassCompositor,
 } from "../render/compositor";
 import { getGlassPerfSnapshot, resetGlassPerfCounters } from "../scene/perf-stats";
-import { makeRectInput, makeSolidScene, pixelGuardFixtures } from "./fixtures";
+import { makeRectInput, makeScene, makeSolidScene, pixelGuardFixtures } from "./fixtures";
 import { diffPixels, pixelAt, readCanvas, type PixelGrid } from "./pixels";
 import { renderReference } from "./reference";
 
@@ -27,8 +27,12 @@ const KINDS: SharedCanvasKind[] = ["offscreen", "dom"];
 
 let compositor: GlassCompositor | null = null;
 
-function create(kind: SharedCanvasKind, canvas = makeSharedCanvas(kind)): GlassCompositor {
-  compositor = createGlassCompositor({ canvas });
+function create(
+  kind: SharedCanvasKind,
+  canvas = makeSharedCanvas(kind),
+  options: { maxBlurredSceneBytes?: number } = {},
+): GlassCompositor {
+  compositor = createGlassCompositor({ canvas, ...options });
   if (!compositor) throw new Error("compositor unavailable in the test browser");
   return compositor;
 }
@@ -351,6 +355,213 @@ for (const kind of KINDS) {
       instance.update(first);
       await Promise.resolve();
       expectSamePixels(renderReference(first), readCanvas(target), "next frame");
+    });
+
+    it("redraws from each instance's cached blurred scene, exactly, in any order", async () => {
+      const shared = create(kind);
+      const fixtures = pixelGuardFixtures().map(([label, build], index) => ({
+        label,
+        input: { ...build(), sceneKey: `scene-${index}` },
+      }));
+      const references = fixtures.map(({ input }) => renderReference(input));
+      const targets = fixtures.map(() => document.createElement("canvas"));
+      const instances = targets.map((canvas) => shared.register({ canvas }));
+      instances.forEach((instance, index) => instance.update(fixtures[index].input));
+      await Promise.resolve();
+      resetGlassPerfCounters();
+
+      const rounds = 3;
+      for (let round = 0; round < rounds; round += 1) {
+        // Wipe the visible canvases so the pixels checked below can only
+        // come from this round's draw.
+        for (const canvas of targets) canvas.width = canvas.width;
+        const order = fixtures.map((_, index) => index);
+        if (round % 2 === 1) order.reverse();
+        else order.sort((a, b) => ((a * 7 + round) % fixtures.length) - ((b * 7 + round) % fixtures.length));
+        for (const index of order) instances[index].update(fixtures[index].input);
+        await Promise.resolve();
+        fixtures.forEach(({ label }, index) => {
+          expectSamePixels(references[index], readCanvas(targets[index]), `round ${round}: ${label}`);
+        });
+      }
+      // Nothing was uploaded or blurred again.
+      expect(getGlassPerfSnapshot().blur).toEqual({
+        cacheHits: fixtures.length * rounds,
+        cacheMisses: 0,
+      });
+    });
+
+    it("reuses a cached blurred scene under changed optics", async () => {
+      const shared = create(kind);
+      const scene = makeScene(480, 240, 3);
+      const base = makeRectInput({ pixelRatio: 2, scene, sceneKey: "same-backdrop", lens: { blur: 3 } });
+      // Same backdrop and blur; different refraction, chroma and position.
+      const variants = [
+        makeRectInput({ pixelRatio: 2, scene, sceneKey: "same-backdrop", lens: { blur: 3, scaleX: 60, scaleY: 60 } }),
+        makeRectInput({ pixelRatio: 2, scene, sceneKey: "same-backdrop", lens: { blur: 3, chroma: 2 } }),
+        makeRectInput({ pixelRatio: 2, scene, sceneKey: "same-backdrop", lens: { blur: 3 }, lensX: 12, lensY: 40 }),
+      ];
+      // A different blur on the same backdrop must NOT be a hit.
+      const blurrier = makeRectInput({ pixelRatio: 2, scene, sceneKey: "same-backdrop", lens: { blur: 9 } });
+      // References first: the reference renderer counts its own blurs.
+      const references = variants.map((variant) => renderReference(variant));
+      const blurrierReference = renderReference(blurrier);
+
+      const target = document.createElement("canvas");
+      const instance = shared.register({ canvas: target });
+      instance.update(base);
+      await Promise.resolve();
+      resetGlassPerfCounters();
+
+      for (const [index, variant] of variants.entries()) {
+        instance.update(variant);
+        await Promise.resolve();
+        expectSamePixels(references[index], readCanvas(target), `variant ${index}`);
+      }
+      expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: variants.length, cacheMisses: 0 });
+
+      instance.update(blurrier);
+      await Promise.resolve();
+      expectSamePixels(blurrierReference, readCanvas(target), "blurrier");
+      expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: variants.length, cacheMisses: 1 });
+    });
+
+    it("never shows one instance another's cached scene, even with equal scene keys", async () => {
+      const shared = create(kind);
+      const colours = ["rgb(220, 40, 40)", "rgb(40, 200, 60)", "rgb(50, 70, 230)"];
+      const expected: Array<[number, number, number]> = [
+        [220, 40, 40],
+        [40, 200, 60],
+        [50, 70, 230],
+      ];
+      const inputs = colours.map((colour) =>
+        makeRectInput({
+          pixelRatio: 2,
+          sceneKey: "shared-key",
+          scene: makeSolidScene(480, 240, colour),
+          lens: { chroma: 0 },
+        }),
+      );
+      const targets = inputs.map(() => document.createElement("canvas"));
+      const instances = targets.map((canvas) => shared.register({ canvas }));
+      for (let round = 0; round < 3; round += 1) {
+        for (const canvas of targets) canvas.width = canvas.width;
+        instances.forEach((instance, index) => instance.update(inputs[index]));
+        await Promise.resolve();
+        targets.forEach((canvas, index) => {
+          const pixels = readCanvas(canvas);
+          const centre = pixelAt(pixels, Math.floor(pixels.width / 2), Math.floor(pixels.height / 2));
+          for (let channel = 0; channel < 3; channel += 1) {
+            expect(
+              Math.abs(centre[channel] - expected[index][channel]),
+              `round ${round} instance ${index}: got ${centre}`,
+            ).toBeLessThanOrEqual(2);
+          }
+        });
+      }
+    });
+
+    it("stays exact when the memory budget forces scenes to be released and rebuilt", async () => {
+      // Room for roughly two of the fixtures' scenes at a time.
+      const shared = create(kind, makeSharedCanvas(kind), { maxBlurredSceneBytes: 480 * 240 * 4 * 2 });
+      const fixtures = pixelGuardFixtures().map(([label, build], index) => ({
+        label,
+        input: { ...build(), sceneKey: `scene-${index}` },
+      }));
+      const references = fixtures.map(({ input }) => renderReference(input));
+      const targets = fixtures.map(() => document.createElement("canvas"));
+      const instances = targets.map((canvas) => shared.register({ canvas }));
+      resetGlassPerfCounters();
+
+      for (let round = 0; round < 3; round += 1) {
+        for (const canvas of targets) canvas.width = canvas.width;
+        instances.forEach((instance, index) => instance.update(fixtures[index].input));
+        await Promise.resolve();
+        fixtures.forEach(({ label }, index) => {
+          expectSamePixels(references[index], readCanvas(targets[index]), `round ${round}: ${label}`);
+        });
+      }
+      // The budget really was too small for everyone: scenes were rebuilt.
+      expect(getGlassPerfSnapshot().blur.cacheMisses).toBeGreaterThan(fixtures.length);
+
+      // A pair that fits the budget settles into cache hits.
+      resetGlassPerfCounters();
+      for (let round = 0; round < 3; round += 1) {
+        instances[0].update(fixtures[0].input);
+        instances[1].update(fixtures[1].input);
+        await Promise.resolve();
+      }
+      expect(getGlassPerfSnapshot().blur.cacheHits).toBeGreaterThanOrEqual(4);
+      expectSamePixels(references[0], readCanvas(targets[0]), fixtures[0].label);
+      expectSamePixels(references[1], readCanvas(targets[1]), fixtures[1].label);
+    });
+
+    it("an instance registered after another was destroyed starts with a clean scene", async () => {
+      const shared = create(kind);
+      const first = makeRectInput({ pixelRatio: 2, seed: 2, sceneKey: "k" });
+      const firstTarget = document.createElement("canvas");
+      const firstInstance = shared.register({ canvas: firstTarget });
+      firstInstance.update(first);
+      await Promise.resolve();
+      expectSamePixels(renderReference(first), readCanvas(firstTarget), "first");
+      firstInstance.destroy();
+
+      // Same key, same size, different picture.
+      const second = makeRectInput({ pixelRatio: 2, seed: 9, sceneKey: "k" });
+      const secondTarget = document.createElement("canvas");
+      shared.register({ canvas: secondTarget }).update(second);
+      await Promise.resolve();
+      expectSamePixels(renderReference(second), readCanvas(secondTarget), "second");
+      // The destroyed instance's canvas keeps what it last showed.
+      expectSamePixels(renderReference(first), readCanvas(firstTarget), "first, after destroy");
+    });
+
+    it("rebuilds cached scenes after a real context loss instead of trusting their keys", async () => {
+      const canvas = makeSharedCanvas(kind);
+      const shared = create(kind, canvas);
+      const gl = canvas.getContext("webgl2") as WebGL2RenderingContext;
+      const loseContext = gl.getExtension("WEBGL_lose_context");
+      expect(loseContext).not.toBeNull();
+
+      const inputs = [
+        makeRectInput({ pixelRatio: 2, seed: 1, sceneKey: "a", lens: { blur: 4 } }),
+        makeRectInput({ pixelRatio: 2, seed: 5, sceneKey: "b" }),
+        makeRectInput({ seed: 8, sceneKey: "c", lens: { blur: 0 } }),
+      ];
+      const references = inputs.map((input) => renderReference(input));
+      const targets = inputs.map(() => document.createElement("canvas"));
+      const instances = targets.map((target) => shared.register({ canvas: target }));
+      instances.forEach((instance, index) => instance.update(inputs[index]));
+      await Promise.resolve();
+
+      const lost = new Promise<void>((resolve) =>
+        canvas.addEventListener("webglcontextlost", () => resolve(), { once: true }),
+      );
+      loseContext!.loseContext();
+      await lost;
+      await nextTask();
+      const restored = new Promise<void>((resolve) =>
+        canvas.addEventListener("webglcontextrestored", () => resolve(), { once: true }),
+      );
+      // Wipe the canvases: what they show next must come from the redraw.
+      for (const target of targets) target.width = target.width;
+      resetGlassPerfCounters();
+      loseContext!.restoreContext();
+      await restored;
+
+      inputs.forEach((_, index) => {
+        expectSamePixels(references[index], readCanvas(targets[index]), `restored ${index}`);
+      });
+      // Same keys as before the loss, but every scene was blurred again.
+      expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: inputs.length });
+
+      // And the rebuilt scenes are cached again.
+      instances.forEach((instance, index) => instance.update(inputs[index]));
+      await Promise.resolve();
+      expect(getGlassPerfSnapshot().blur.cacheHits).toBe(inputs.length);
+      inputs.forEach((_, index) => {
+        expectSamePixels(references[index], readCanvas(targets[index]), `after restore ${index}`);
+      });
     });
 
     it("reports GPU time when timer queries are available", async () => {

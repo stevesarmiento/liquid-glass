@@ -14,6 +14,10 @@ export function createStubGl(options: StubGlOptions = {}) {
   const calls: string[] = [];
   /** Arguments of every `gl.viewport` call, in order. */
   const viewports: number[][] = [];
+  /** Arguments of every `gl.texImage2D` call, in order. */
+  const texImages: unknown[][] = [];
+  /** Every texture handed out, and every one deleted, in order. */
+  const textures = { created: [] as object[], deleted: [] as object[] };
   /** Timer-query state the test can steer. */
   const timer = {
     resultAvailable: true,
@@ -85,11 +89,21 @@ export function createStubGl(options: StubGlOptions = {}) {
     deleteVertexArray: record("deleteVertexArray"),
     enableVertexAttribArray: record("enableVertexAttribArray"),
     vertexAttribPointer: record("vertexAttribPointer"),
-    createTexture: () => ({}),
+    createTexture: () => {
+      const texture = { id: textures.created.length + 1 };
+      textures.created.push(texture);
+      return texture;
+    },
     bindTexture: record("bindTexture"),
     texParameteri: record("texParameteri"),
-    texImage2D: record("texImage2D"),
-    deleteTexture: record("deleteTexture"),
+    texImage2D: (...args: unknown[]) => {
+      calls.push("texImage2D");
+      texImages.push(args);
+    },
+    deleteTexture: (texture: object) => {
+      calls.push("deleteTexture");
+      textures.deleted.push(texture);
+    },
     pixelStorei: record("pixelStorei"),
     activeTexture: record("activeTexture"),
     createFramebuffer: () => ({}),
@@ -148,11 +162,28 @@ export function createStubGl(options: StubGlOptions = {}) {
     gl: gl as unknown as WebGL2RenderingContext,
     calls,
     viewports,
+    texImages,
+    textures,
     timer,
     setContextLost(value: boolean) {
       contextLost = value;
     },
   };
+}
+
+/** `texImage2D` calls that upload a scene source (the 6-argument form). */
+export function sceneUploads(texImages: unknown[][]): unknown[][] {
+  return texImages.filter((args) => args.length === 6);
+}
+
+/** `texImage2D` calls that only allocate storage (the 9-argument form with null data). */
+export function textureAllocations(texImages: unknown[][]): unknown[][] {
+  return texImages.filter((args) => args.length === 9 && args[8] === null);
+}
+
+/** `texImage2D` calls that upload pixel data (a displacement map). */
+export function dataUploads(texImages: unknown[][]): unknown[][] {
+  return texImages.filter((args) => args.length === 9 && args[8] !== null);
 }
 
 /** A jsdom canvas whose getContext("webgl2") hands out the given stub GL. */

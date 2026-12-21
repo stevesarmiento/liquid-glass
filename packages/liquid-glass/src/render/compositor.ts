@@ -12,7 +12,13 @@ import {
   setGlassGpuTimingSupported,
 } from "../scene/perf-stats";
 import { createCanvasSizer, packShelves } from "./atlas-pack";
-import { blurredSceneMatches, prepareBlurredScene } from "./webgl/blur";
+import {
+  blurredSceneMatches,
+  createBlurredScene,
+  deleteBlurredScene,
+  prepareBlurredScene,
+  type BlurredScene,
+} from "./webgl/blur";
 import type { WebglGlassDrawInput, WebglGlassViewport } from "./contract";
 import {
   clampPixelRatio,
@@ -56,9 +62,14 @@ import {
  * faster than the direct copy once frames are a task apart.
  *
  * Resource sharing:
- * - one program pair / VAO / quad / blur FBOs for the whole page;
- * - the blurred-scene cache is instance-scoped by key prefix, so consecutive
- *   frames of the same animating instance still skip the re-blur;
+ * - one program pair / VAO / quad / blur scratch buffer for the whole page;
+ * - every instance keeps its OWN blurred scene, so an instance whose backdrop
+ *   did not change skips the upload and the blur however many other
+ *   instances were drawn in between (one shared target made every instance
+ *   of a multi-control screen re-blur on every frame). The scenes are small
+ *   (component-sized) and their total is capped: past
+ *   `DEFAULT_MAX_BLURRED_SCENE_BYTES` the least recently drawn ones are
+ *   released and simply blur again the next time they draw;
  * - displacement-map textures are pooled by map identity (the global map
  *   cache returns stable instances), so N controls with the same optics share
  *   one GPU texture and re-draws skip the upload.
@@ -76,6 +87,12 @@ const MAX_MAP_TEXTURES = 32;
 /** More context losses than this within LOSS_WINDOW_MS = permanent failure. */
 const MAX_LOSSES = 2;
 const LOSS_WINDOW_MS = 30_000;
+/**
+ * Texture memory the per-instance blurred scenes may hold together. A 200 x
+ * 60 CSS px control at 2x is ~0.2 MB and a 600 x 400 panel at 3x ~8.6 MB, so
+ * this covers any realistic screen; it exists to bound a pathological one.
+ */
+const DEFAULT_MAX_BLURRED_SCENE_BYTES = 64 * 1024 * 1024;
 /** GPU timer queries waiting for their result; more than this and new ones are skipped. */
 const MAX_PENDING_GPU_QUERIES = 8;
 
@@ -134,6 +151,10 @@ interface InstanceRecord {
   destroyed: boolean;
   /** The target canvas's 2D context, looked up once. */
   context: CanvasRenderingContext2D | null;
+  /** This instance's blurred backdrop; null until first drawn, after eviction and after a context loss. */
+  scene: BlurredScene | null;
+  /** Texture bytes `scene` holds, as counted against the budget. */
+  sceneBytes: number;
 }
 
 /** One instance's draw, resolved to device pixels. */
@@ -157,6 +178,11 @@ export interface CreateGlassCompositorOptions {
    * `<canvas>`. Also the test seam.
    */
   canvas?: HTMLCanvasElement | OffscreenCanvas;
+  /**
+   * @internal Cap on the texture memory of the per-instance blurred scenes
+   * (default 64 MB). The test seam for eviction.
+   */
+  maxBlurredSceneBytes?: number;
 }
 
 let gpuTimingEnabled = false;
@@ -219,6 +245,12 @@ export function createGlassCompositor(
   // doubles as LRU order (delete + re-set on hit).
   let mapTextures = new Map<DisplacementMap, WebGLTexture>();
 
+  // Instances that hold a blurred scene. Insertion order doubles as LRU order
+  // (delete + re-add on every draw).
+  const sceneOwners = new Set<InstanceRecord>();
+  let sceneBytesTotal = 0;
+  const maxSceneBytes = Math.max(0, options.maxBlurredSceneBytes ?? DEFAULT_MAX_BLURRED_SCENE_BYTES);
+
   // GPU timer queries (opt-in). `timerExt` is undefined until first probed.
   let timerExt: GpuTimerExtension | null | undefined;
   let pendingQueries: WebGLQuery[] = [];
@@ -236,6 +268,13 @@ export function createGlassCompositor(
     glassWebglContextLost();
     resources = null;
     mapTextures = new Map();
+    // The blurred scenes died with the context: forget them without deleting.
+    for (const record of sceneOwners) {
+      record.scene = null;
+      record.sceneBytes = 0;
+    }
+    sceneOwners.clear();
+    sceneBytesTotal = 0;
     // Queries belong to the lost context.
     pendingQueries = [];
     timerExt = undefined;
@@ -302,6 +341,40 @@ export function createGlassCompositor(
       }
     }
     return texture;
+  }
+
+  /** Frees an instance's blurred scene (it blurs again the next time it draws). */
+  function releaseScene(record: InstanceRecord): void {
+    const scene = record.scene;
+    if (!scene) return;
+    record.scene = null;
+    sceneBytesTotal -= record.sceneBytes;
+    record.sceneBytes = 0;
+    sceneOwners.delete(record);
+    try {
+      deleteBlurredScene(gl, scene);
+    } catch {
+      // Lost context — nothing to release.
+    }
+  }
+
+  /**
+   * Records what `record`'s scene now holds and releases the least recently
+   * drawn scenes of OTHER instances while the total is over budget. The
+   * instance being drawn always keeps its own, even alone over budget.
+   */
+  function accountScene(record: InstanceRecord, scene: BlurredScene): void {
+    const bytes = scene.width * scene.height * 4;
+    sceneBytesTotal += bytes - record.sceneBytes;
+    record.sceneBytes = bytes;
+    // Most recently used goes last.
+    sceneOwners.delete(record);
+    sceneOwners.add(record);
+    if (sceneBytesTotal <= maxSceneBytes) return;
+    for (const owner of sceneOwners) {
+      if (sceneBytesTotal <= maxSceneBytes) break;
+      if (owner !== record) releaseScene(owner);
+    }
   }
 
   function isLost(): boolean {
@@ -409,24 +482,29 @@ export function createGlassCompositor(
   /** Draws one job into its rectangle of the shared canvas. */
   function drawJob(r: GlResources, job: Job, x: number, yTop: number): void {
     const { record, input, pixelRatio, sceneW, sceneH } = job;
-    // Blurred-scene cache, instance-scoped: the shared ping texture holds one
-    // blurred scene at a time, so the key carries the instance id. The common
-    // case — one instance animating across consecutive frames — still hits.
+    // Each instance owns its blurred scene, so the cache check is just "does
+    // my texture already hold this content".
     const blurRadiusPx = Math.round(Math.max(0, input.lens.blur) * pixelRatio);
     const key = {
-      sceneKey: input.sceneKey !== undefined ? `i${record.id}|${input.sceneKey}` : null,
+      sceneKey: input.sceneKey ?? null,
       sceneWidth: sceneW,
       sceneHeight: sceneH,
       blurRadiusPx,
     };
-    const cacheValid = blurredSceneMatches(r.scene, key);
+    const scene = (record.scene ??= createBlurredScene(gl));
+    const cacheValid = blurredSceneMatches(scene, key);
     countBlurCache(cacheValid);
     if (!cacheValid) {
-      prepareBlurredScene(gl, r.blur, r.vao, r.scene, input, sceneW, sceneH, blurRadiusPx, pixelRatio);
-      r.scene.key = key;
+      // Unkeyed while it is being rewritten: a throw part-way leaves it
+      // untrusted instead of matching its old key.
+      scene.key = { ...key, sceneKey: null };
+      prepareBlurredScene(gl, r.blur, r.vao, scene, input, sceneW, sceneH, blurRadiusPx, pixelRatio);
+      scene.key = key;
     }
+    accountScene(record, scene);
     drawGlassPass(gl, r, input, job.viewport, job.outW, job.outH, {
       mapTexture: getMapTexture(input.map),
+      sceneTexture: scene.texture,
       originX: x,
       // GL window coordinates run bottom-up; the layout is top-down.
       originY: glCanvas.height - yTop - job.outH,
@@ -511,9 +589,9 @@ export function createGlassCompositor(
                 // One instance's scene could not be drawn (a tainted or
                 // broken source, say). The rest of the batch still goes out;
                 // this one keeps its previous pixels and is handed to its
-                // fallback. The blur target may hold a half-prepared scene,
-                // so drop its key.
-                r.scene.key.sceneKey = null;
+                // fallback. Its blurred scene may be half-prepared, so it is
+                // released rather than trusted.
+                releaseScene(job.record);
                 rejected.push(job.record);
               }
             }
@@ -578,6 +656,8 @@ export function createGlassCompositor(
         lastInput: null,
         destroyed: false,
         context: null,
+        scene: null,
+        sceneBytes: 0,
       };
       instances.add(record);
       if (failed) target.onFallback?.();
@@ -594,6 +674,7 @@ export function createGlassCompositor(
           record.lastInput = null;
           instances.delete(record);
           dirty.delete(record);
+          releaseScene(record);
         },
       };
     },
@@ -613,6 +694,7 @@ export function createGlassCompositor(
         }
       }
       pendingQueries = [];
+      for (const record of [...sceneOwners]) releaseScene(record);
       if (resources) {
         deleteResources(gl, resources);
         resources = null;

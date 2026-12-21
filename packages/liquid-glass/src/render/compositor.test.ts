@@ -14,6 +14,9 @@ import {
   createStub2dCanvas,
   createStubGl,
   createStubGlCanvas,
+  dataUploads,
+  sceneUploads,
+  textureAllocations,
 } from "./webgl/test-stub-gl";
 import type { WebglGlassDrawInput } from "./webgl/renderer";
 
@@ -288,39 +291,130 @@ describe("resource sharing", () => {
     compositor.destroy();
   });
 
+  it("keeps one blurred scene per instance: instances drawn in turn never re-blur an unchanged scene", () => {
+    const { gl, calls, texImages } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const a = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const b = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const c = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const map = makeMap();
+    const inputs = [
+      makeDrawInput({ map, sceneKey: "a" }),
+      makeDrawInput({ map, sceneKey: "b" }),
+      makeDrawInput({ map, sceneKey: "c" }),
+    ];
+
+    a.update(inputs[0]);
+    b.update(inputs[1]);
+    c.update(inputs[2]);
+    compositor.flush();
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: 3 });
+    expect(sceneUploads(texImages).length).toBe(3);
+
+    // Ten more frames of all three: only the glass passes run.
+    const drawsBefore = count(calls, "drawArrays");
+    const texImagesBefore = texImages.length;
+    for (let frame = 0; frame < 10; frame += 1) {
+      a.update(inputs[0]);
+      b.update(inputs[1]);
+      c.update(inputs[2]);
+      compositor.flush();
+    }
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 30, cacheMisses: 3 });
+    expect(texImages.length).toBe(texImagesBefore);
+    expect(count(calls, "drawArrays") - drawsBefore).toBe(30);
+    expect(count(calls, "deleteTexture")).toBe(0);
+    compositor.destroy();
+  });
+
+  it("re-blurs only the instance whose scene changed", () => {
+    const { gl, texImages } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const a = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const b = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const inputA = makeDrawInput({ sceneKey: "a" });
+    const inputB = makeDrawInput({ sceneKey: "b" });
+    a.update(inputA);
+    b.update(inputB);
+    compositor.flush();
+    resetGlassPerfCounters();
+    const uploadsBefore = sceneUploads(texImages).length;
+
+    const movedScene = document.createElement("canvas");
+    a.update({ ...inputA, scene: movedScene, sceneKey: "a-moved" });
+    b.update(inputB);
+    compositor.flush();
+
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 1, cacheMisses: 1 });
+    const uploads = sceneUploads(texImages).slice(uploadsBefore);
+    expect(uploads.length).toBe(1);
+    expect(uploads[0][5]).toBe(movedScene);
+    compositor.destroy();
+  });
+
   it("does not reuse one instance's blurred scene for another with the same sceneKey", () => {
-    const { gl, calls } = createStubGl();
+    const { gl, texImages, textures } = createStubGl();
     const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
     const a = compositor.register({ canvas: createStub2dCanvas().canvas });
     const b = compositor.register({ canvas: createStub2dCanvas().canvas });
     const map = makeMap();
+    const texturesBefore = textures.created.length;
 
-    const inputA = makeDrawInput({ map });
-    const inputB = makeDrawInput({ map });
-    a.update(inputA);
-    b.update(inputB);
+    // Same key and size, different instances and different scene canvases.
+    a.update(makeDrawInput({ map }));
+    b.update(makeDrawInput({ map }));
     compositor.flush();
-    // Same key and size, different instances: both had to blur their own scene.
+    // Both blurred their own scene into their own texture (+1 pooled map).
     expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: 2 });
+    expect(sceneUploads(texImages).length).toBe(2);
+    expect(textures.created.length - texturesBefore).toBe(3);
+    compositor.destroy();
+  });
 
-    // Alternating instances keep missing (the blur target holds one scene)...
-    const uploadsBefore = count(calls, "texImage2D");
-    a.update(inputA);
-    b.update(inputB);
-    compositor.flush();
-    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: 4 });
-    // ...which costs exactly one scene upload each; the map stays pooled.
-    expect(count(calls, "texImage2D") - uploadsBefore).toBe(2);
+  it("re-blurs when the blur radius, the scene size or the pixel ratio changes", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const input = makeDrawInput();
+    const variants: WebglGlassDrawInput[] = [
+      input,
+      { ...input, lens: { ...input.lens, blur: input.lens.blur + 3 } },
+      { ...input, sceneWidth: input.sceneWidth + 10 },
+      { ...input, sceneHeight: input.sceneHeight + 10 },
+      { ...input, pixelRatio: 2 },
+    ];
+    for (const variant of variants) {
+      instance.update(variant);
+      compositor.flush();
+    }
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: variants.length });
 
-    // The instance drawn last still hits when it animates alone.
-    b.update(inputB);
+    // Lens changes that do not touch the backdrop keep the cache.
+    const last = variants[variants.length - 1];
+    instance.update({ ...last, lens: { ...last.lens, scaleX: last.lens.scaleX + 5, chroma: 0.5 } });
     compositor.flush();
-    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 1, cacheMisses: 4 });
+    expect(getGlassPerfSnapshot().blur.cacheHits).toBe(1);
+    compositor.destroy();
+  });
+
+  it("an input without a sceneKey is blurred on every draw", () => {
+    const { gl, texImages } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const input = makeDrawInput({ sceneKey: undefined });
+    for (let frame = 0; frame < 3; frame += 1) {
+      instance.update(input);
+      compositor.flush();
+    }
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: 3 });
+    expect(sceneUploads(texImages).length).toBe(3);
+    // ...into the same texture: it is allocated once.
+    expect(textureAllocations(texImages).length).toBe(2); // scene + shared scratch
     compositor.destroy();
   });
 
   it("pools map textures by map identity across instances", () => {
-    const { gl, calls } = createStubGl();
+    const { gl, texImages } = createStubGl();
     const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
     const a = compositor.register({ canvas: createStub2dCanvas().canvas });
     const b = compositor.register({ canvas: createStub2dCanvas().canvas });
@@ -328,13 +422,14 @@ describe("resource sharing", () => {
 
     a.update(makeDrawInput({ map: sharedMap, sceneKey: undefined }));
     compositor.flush();
-    const uploadsAfterA = count(calls, "texImage2D");
+    expect(dataUploads(texImages).length).toBe(1);
     b.update(makeDrawInput({ map: sharedMap, sceneKey: undefined }));
     compositor.flush();
 
-    // B re-uploaded its scene (no sceneKey) but NOT the displacement map —
-    // the pooled texture for sharedMap is reused. Scene upload = 1 texImage2D.
-    expect(count(calls, "texImage2D") - uploadsAfterA).toBe(1);
+    // B uploaded its scene but NOT the displacement map — the pooled texture
+    // for sharedMap is reused.
+    expect(dataUploads(texImages).length).toBe(1);
+    expect(sceneUploads(texImages).length).toBe(2);
     compositor.destroy();
   });
 
@@ -361,6 +456,242 @@ describe("resource sharing", () => {
     instance.update(makeDrawInput({ map: maps[32] }));
     compositor.flush();
     expect(count(calls, "texImage2D") - uploadsAfter).toBe(0);
+    compositor.destroy();
+  });
+});
+
+describe("blurred-scene memory", () => {
+  /** Bytes one `makeDrawInput()` scene holds at 1x: 64 x 48 RGBA. */
+  const SCENE_BYTES = 64 * 48 * 4;
+
+  function setup(maxBlurredSceneBytes: number) {
+    const stub = createStubGl();
+    const compositor = createGlassCompositor({
+      canvas: createStubGlCanvas(stub.gl),
+      maxBlurredSceneBytes,
+    })!;
+    const add = (sceneKey: string, overrides: Partial<WebglGlassDrawInput> = {}) => {
+      const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+      const input = makeDrawInput({ sceneKey, ...overrides });
+      return {
+        instance,
+        input,
+        draw() {
+          instance.update(input);
+          compositor.flush();
+        },
+      };
+    };
+    const blur = () => getGlassPerfSnapshot().blur;
+    return { ...stub, compositor, add, blur };
+  }
+
+  it("holds as many scenes as fit the budget without releasing any", () => {
+    const { compositor, add, blur, textures } = setup(SCENE_BYTES * 3);
+    const nodes = [add("a"), add("b"), add("c")];
+    for (const node of nodes) node.draw();
+    for (const node of nodes) node.draw();
+    expect(blur()).toEqual({ cacheHits: 3, cacheMisses: 3 });
+    expect(textures.deleted.length).toBe(0);
+    compositor.destroy();
+  });
+
+  it("releases the least recently drawn scene when the budget is exceeded", () => {
+    const { compositor, add, blur, textures, calls } = setup(SCENE_BYTES * 2);
+    const a = add("a");
+    const b = add("b");
+    const c = add("c");
+    a.draw();
+    b.draw();
+    a.draw(); // a is now more recent than b
+    expect(textures.deleted.length).toBe(0);
+
+    c.draw(); // over budget: b goes
+    expect(textures.deleted.length).toBe(1);
+    expect(count(calls, "deleteFramebuffer")).toBe(1);
+
+    resetGlassPerfCounters();
+    a.draw();
+    expect(blur()).toEqual({ cacheHits: 1, cacheMisses: 0 });
+    c.draw();
+    expect(blur()).toEqual({ cacheHits: 2, cacheMisses: 0 });
+    // b lost its scene: it blurs again (and pushes out a, the oldest now).
+    b.draw();
+    expect(blur()).toEqual({ cacheHits: 2, cacheMisses: 1 });
+    expect(textures.deleted.length).toBe(2);
+    compositor.destroy();
+  });
+
+  it("an evicted instance still draws correctly: it gets a fresh scene and its pixels are copied out", () => {
+    const stub = createStubGl();
+    const compositor = createGlassCompositor({
+      canvas: createStubGlCanvas(stub.gl),
+      maxBlurredSceneBytes: SCENE_BYTES,
+    })!;
+    const targetA = createStub2dCanvas();
+    const targetB = createStub2dCanvas();
+    const a = compositor.register({ canvas: targetA.canvas });
+    const b = compositor.register({ canvas: targetB.canvas });
+    const inputA = makeDrawInput({ sceneKey: "a" });
+    const inputB = makeDrawInput({ sceneKey: "b" });
+    for (let frame = 0; frame < 4; frame += 1) {
+      a.update(inputA);
+      b.update(inputB);
+      compositor.flush();
+    }
+    // One slot for two instances: every draw re-blurs, nobody is dropped.
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: 8 });
+    expect(targetA.drawImageCalls.length).toBe(4);
+    expect(targetB.drawImageCalls.length).toBe(4);
+    // Never more than one scene alive beyond the one being drawn.
+    expect(stub.textures.deleted.length).toBe(7);
+    compositor.destroy();
+  });
+
+  it("keeps the scene of the instance being drawn even when it alone exceeds the budget", () => {
+    const { compositor, add, blur, textures } = setup(SCENE_BYTES - 1);
+    const a = add("a");
+    a.draw();
+    a.draw();
+    a.draw();
+    expect(blur()).toEqual({ cacheHits: 2, cacheMisses: 1 });
+    expect(textures.deleted.length).toBe(0);
+    compositor.destroy();
+  });
+
+  it("a budget of zero degrades to one scene at a time", () => {
+    const { compositor, add, blur, textures } = setup(0);
+    const a = add("a");
+    const b = add("b");
+    a.draw();
+    a.draw();
+    expect(blur()).toEqual({ cacheHits: 1, cacheMisses: 1 });
+    b.draw();
+    expect(textures.deleted.length).toBe(1);
+    a.draw();
+    expect(blur()).toEqual({ cacheHits: 1, cacheMisses: 3 });
+    compositor.destroy();
+  });
+
+  it("counts a scene at its device-pixel size, and again when it grows", () => {
+    // Room for two 1x scenes, or for one 2x scene (4 times the bytes) alone.
+    const { compositor, add, blur, textures } = setup(SCENE_BYTES * 4);
+    const a = add("a");
+    const b = add("b");
+    a.draw();
+    b.draw();
+    expect(textures.deleted.length).toBe(0);
+
+    // a re-renders at 2x: 4 scenes' worth on its own, so b is released.
+    a.instance.update({ ...a.input, pixelRatio: 2 });
+    compositor.flush();
+    expect(textures.deleted.length).toBe(1);
+
+    // Back at 1x a shrinks again and b fits beside it once more.
+    resetGlassPerfCounters();
+    a.draw();
+    b.draw();
+    a.draw();
+    b.draw();
+    expect(blur()).toEqual({ cacheHits: 2, cacheMisses: 2 });
+    expect(textures.deleted.length).toBe(1);
+    compositor.destroy();
+  });
+
+  it("destroying an instance releases its scene and frees its share of the budget", () => {
+    const { compositor, add, blur, textures, calls } = setup(SCENE_BYTES * 2);
+    const a = add("a");
+    const b = add("b");
+    const c = add("c");
+    a.draw();
+    b.draw();
+    const scenesBefore = textures.deleted.length;
+    a.instance.destroy();
+    expect(textures.deleted.length - scenesBefore).toBe(1);
+    expect(count(calls, "deleteFramebuffer")).toBe(1);
+
+    // c fits in a's place: b keeps its scene.
+    c.draw();
+    resetGlassPerfCounters();
+    b.draw();
+    c.draw();
+    expect(blur()).toEqual({ cacheHits: 2, cacheMisses: 0 });
+    expect(textures.deleted.length - scenesBefore).toBe(1);
+    compositor.destroy();
+  });
+
+  it("destroying an instance that never drew releases nothing", () => {
+    const { compositor, textures, calls } = setup(SCENE_BYTES);
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    instance.destroy();
+    instance.destroy();
+    expect(textures.deleted.length).toBe(0);
+    expect(count(calls, "deleteFramebuffer")).toBe(0);
+    compositor.destroy();
+  });
+
+  it("destroying the compositor releases every instance's scene", () => {
+    const { compositor, add, textures, calls } = setup(SCENE_BYTES * 8);
+    const nodes = [add("a"), add("b"), add("c")];
+    for (const node of nodes) node.draw();
+    const created = textures.created.length;
+    compositor.destroy();
+    // Every texture ever created is deleted exactly once.
+    expect(textures.deleted.length).toBe(created);
+    expect(new Set(textures.deleted).size).toBe(created);
+    // 3 instance scenes + the shared scratch + the renderer's own scene.
+    expect(count(calls, "deleteFramebuffer")).toBe(5);
+  });
+
+  it("forgets the scenes of a lost context without deleting them, and starts the budget over", () => {
+    const stub = createStubGl();
+    const glCanvas = createStubGlCanvas(stub.gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas, maxBlurredSceneBytes: SCENE_BYTES * 2 })!;
+    const a = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const b = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const inputA = makeDrawInput({ sceneKey: "a" });
+    const inputB = makeDrawInput({ sceneKey: "b" });
+    a.update(inputA);
+    b.update(inputB);
+    compositor.flush();
+
+    glCanvas.dispatchEvent(new Event("webglcontextlost"));
+    expect(stub.textures.deleted.length).toBe(0);
+
+    // Restore redraws both: their old scenes are gone, so both blur again...
+    resetGlassPerfCounters();
+    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: 2 });
+    // ...into new textures, and both still fit the budget (nothing released).
+    a.update(inputA);
+    b.update(inputB);
+    compositor.flush();
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 2, cacheMisses: 2 });
+    expect(stub.textures.deleted.length).toBe(0);
+    compositor.destroy();
+  });
+
+  it("an instance destroyed while the context is lost does not throw or miscount", () => {
+    const stub = createStubGl();
+    const glCanvas = createStubGlCanvas(stub.gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas, maxBlurredSceneBytes: SCENE_BYTES })!;
+    const a = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const b = compositor.register({ canvas: createStub2dCanvas().canvas });
+    a.update(makeDrawInput({ sceneKey: "a" }));
+    compositor.flush();
+    glCanvas.dispatchEvent(new Event("webglcontextlost"));
+    expect(() => a.destroy()).not.toThrow();
+    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+
+    // b has the whole budget to itself.
+    const inputB = makeDrawInput({ sceneKey: "b" });
+    resetGlassPerfCounters();
+    b.update(inputB);
+    compositor.flush();
+    b.update(inputB);
+    compositor.flush();
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 1, cacheMisses: 1 });
+    expect(stub.textures.deleted.length).toBe(0);
     compositor.destroy();
   });
 });
@@ -758,7 +1089,7 @@ describe("failures", () => {
   });
 
   it("re-blurs after a failed draw instead of trusting a half-prepared scene", () => {
-    const { gl, calls } = createStubGl();
+    const { gl, texImages, textures } = createStubGl();
     const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
     const stub = gl as unknown as { texImage2D: (...args: unknown[]) => void };
     const original = stub.texImage2D;
@@ -781,13 +1112,42 @@ describe("failures", () => {
     instance.update({ ...input, lens: { ...input.lens, blur: input.lens.blur + 4 } });
     compositor.flush();
 
+    // The half-prepared scene was released, not kept.
+    expect(textures.deleted.length).toBe(1);
+
     // Back to the original input: its key matches what the cache last held
-    // successfully, but the blur target was touched, so it must re-blur.
-    const uploadsBefore = count(calls, "texImage2D");
+    // successfully, but the blurred scene was touched, so it must re-blur.
+    const uploadsBefore = sceneUploads(texImages).length;
     instance.update(input);
     compositor.flush();
-    expect(count(calls, "texImage2D") - uploadsBefore).toBe(1);
+    expect(sceneUploads(texImages).length - uploadsBefore).toBe(1);
     expect(target.drawImageCalls.length).toBe(2);
+    compositor.destroy();
+  });
+
+  it("a failed draw costs only that instance its blurred scene", () => {
+    const { gl, texImages } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const badScene = document.createElement("canvas");
+    const stub = gl as unknown as { texImage2D: (...args: unknown[]) => void };
+    const original = stub.texImage2D;
+    stub.texImage2D = (...args: unknown[]) => {
+      if (args[5] === badScene) throw new Error("tainted canvas");
+      original(...args);
+    };
+    const good = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const bad = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const goodInput = makeDrawInput({ sceneKey: "good" });
+    good.update(goodInput);
+    bad.update(makeDrawInput({ scene: badScene, sceneKey: "bad" }));
+    compositor.flush();
+    resetGlassPerfCounters();
+    const uploadsBefore = sceneUploads(texImages).length;
+
+    good.update(goodInput);
+    compositor.flush();
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 1, cacheMisses: 0 });
+    expect(sceneUploads(texImages).length).toBe(uploadsBefore);
     compositor.destroy();
   });
 
