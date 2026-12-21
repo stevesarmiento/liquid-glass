@@ -11,7 +11,16 @@ import {
   useState,
 } from "react";
 import { type GlassCanvasSource } from "liquid-glass";
-import { GlassNode, useGlassDeformation, useGlassPress } from "liquid-glass/react";
+import {
+  GlassNode,
+  createGlassSwitchGesture,
+  glassMotion,
+  switchCheckedAt,
+  trackPointer,
+  useGlassDeformation,
+  useGlassPress,
+  type GlassSwitchGesture,
+} from "liquid-glass/react";
 
 import {
   Control,
@@ -48,17 +57,8 @@ import { safeReleasePointerCapture, safeSetPointerCapture } from "../../../lib/p
 import useGlassTheme from "../../../hooks/useGlassTheme";
 import useCanvasSourceStyles from "../../../hooks/useCanvasSourceStyles";
 
-const ACTIVE_RELEASE_MS = 320;
-// Active thumb swell, per axis: height grows past the track (the press
-// flourish) while width swells only modestly so the active thumb stays
-// capsule-shaped instead of ballooning wide.
-const ACTIVE_LENS_SCALE_X = 1.5;
-const ACTIVE_LENS_SCALE_Y = 1.85;
-const DRAG_THRESHOLD_PX = 4;
-const DEFORMATION_MAX_PX = 6;
-const DEFORMATION_FALLOFF_PX = 60;
-
-const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
+// Motion tuning (hold time, drag threshold, deformation reach, active swell)
+// lives in liquid-glass's motion constants: glassMotion.SWITCH_*.
 
 const SwitchVisual = ({ inert = false }: { inert?: boolean }) => (
   <Visual aria-hidden={inert ? "true" : undefined}>
@@ -112,11 +112,11 @@ const GlassSwitch = ({
   const controlRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const deformRef = useRef<HTMLSpanElement>(null);
-  const dragStartXRef = useRef(0);
-  const hasDraggedRef = useRef(false);
-  const isPointerActiveRef = useRef(false);
+  // Tap vs drag, and the click a drag must swallow: the gesture machine.
+  const gestureRef = useRef<GlassSwitchGesture | null>(null);
+  if (gestureRef.current === null) gestureRef.current = createGlassSwitchGesture();
+  const gesture = gestureRef.current;
   const skipDispatchedChangeRef = useRef(false);
-  const suppressClickRef = useRef(false);
   const isControlled = checked !== undefined;
   const [uncontrolledChecked, setUncontrolledChecked] = useState(defaultChecked);
   const [controlSize, setControlSize] = useState({ height: 0, width: 0 });
@@ -141,7 +141,7 @@ const GlassSwitch = ({
   // handlers, so the tween is skipped (only the boolean is consumed).
   const press = useGlassPress({
     forcePressed: active === true,
-    holdMs: ACTIVE_RELEASE_MS,
+    holdMs: glassMotion.SWITCH_PRESS_HOLD_MS,
     tween: false,
   });
   const isActive = press.pressed;
@@ -156,8 +156,8 @@ const GlassSwitch = ({
   const deformation = useGlassDeformation(deformRef, {
     enabled: materialDeformation && !disabled,
     sizePx: lens.width,
-    maxPx: DEFORMATION_MAX_PX,
-    falloffPx: DEFORMATION_FALLOFF_PX,
+    maxPx: glassMotion.SWITCH_DEFORMATION_MAX_PX,
+    falloffPx: glassMotion.SWITCH_DEFORMATION_FALLOFF_PX,
   });
   const lensGeometry = useMemo(() => {
     const availableWidth = Math.max(0, controlSize.width - thumbInsetX * 2);
@@ -171,13 +171,20 @@ const GlassSwitch = ({
       lensY,
     };
   }, [controlSize.height, controlSize.width, lens.height, lens.width, thumbInsetX, visualRatio]);
-  const renderedLensWidth = isActive ? lens.width * ACTIVE_LENS_SCALE_X : lens.width;
-  const renderedLensHeight = isActive ? lens.height * ACTIVE_LENS_SCALE_Y : lens.height;
+  // Active thumb swell, per axis: height grows past the track (the press
+  // flourish) while width swells only modestly so the active thumb stays
+  // capsule-shaped instead of ballooning wide.
+  const renderedLensWidth = isActive
+    ? lens.width * glassMotion.SWITCH_ACTIVE_LENS_SCALE_X
+    : lens.width;
+  const renderedLensHeight = isActive
+    ? lens.height * glassMotion.SWITCH_ACTIVE_LENS_SCALE_Y
+    : lens.height;
   const renderedLensX = lensGeometry.lensX - (renderedLensWidth - lens.width) / 2;
   const renderedLensY = lensGeometry.lensY - (renderedLensHeight - lens.height) / 2;
   // Demagnifying lenses sample beyond the control; pad the source world so
   // the rim shows backdrop, not the clone's edge. The active thumb overhangs
-  // the control (ACTIVE_LENS_SCALE_X/Y), so the pad also covers that overhang.
+  // the control (SWITCH_ACTIVE_LENS_SCALE_X/Y), so the pad also covers that overhang.
   const lensOverhang = Math.max(
     0,
     -renderedLensX,
@@ -332,15 +339,14 @@ const GlassSwitch = ({
     if (!control) return { overshootPx: 0, ratio: checkedRatio };
 
     const rect = control.getBoundingClientRect();
-    const availableWidth = Math.max(0, rect.width - thumbInsetX * 2);
-    const travel = Math.max(1, availableWidth - lens.width);
-    const pointerOffset = clientX - rect.left - thumbInsetX - lens.width / 2;
-    // Signed px past the knob's clamp point: negative pulls past the off end,
-    // positive pulls past the on end, 0 anywhere inside the travel range.
-    const overshootPx =
-      pointerOffset < 0 ? pointerOffset : pointerOffset > travel ? pointerOffset - travel : 0;
-
-    return { overshootPx, ratio: clamp(pointerOffset / travel, 0, 1) };
+    // overshootPx is the signed px past the knob's clamp point: negative
+    // pulls past the off end, positive pulls past the on end, 0 inside.
+    return trackPointer(clientX, {
+      left: rect.left,
+      width: rect.width,
+      thumbWidth: lens.width,
+      insetPx: thumbInsetX,
+    });
   };
 
   const getPointerRatio = (clientX: number) => getPointerPosition(clientX).ratio;
@@ -355,10 +361,8 @@ const GlassSwitch = ({
   };
 
   const handleControlClick: MouseEventHandler<HTMLButtonElement> = (event) => {
-    if (suppressClickRef.current) {
+    if (gesture.swallowClick()) {
       event.preventDefault();
-      hasDraggedRef.current = false;
-      suppressClickRef.current = false;
       return;
     }
 
@@ -369,10 +373,7 @@ const GlassSwitch = ({
   const handlePointerDown: PointerEventHandler<HTMLButtonElement> = (event) => {
     if (disabled) return;
 
-    dragStartXRef.current = event.clientX;
-    hasDraggedRef.current = false;
-    isPointerActiveRef.current = true;
-    suppressClickRef.current = false;
+    gesture.down(event.clientX);
     press.press();
     setDragRatio(null);
 
@@ -382,14 +383,11 @@ const GlassSwitch = ({
   };
 
   const handlePointerMove: PointerEventHandler<HTMLButtonElement> = (event) => {
-    if (!isPointerActiveRef.current || disabled) return;
+    if (!gesture.active || disabled) return;
 
     event.preventDefault();
 
-    const dragDistance = Math.abs(event.clientX - dragStartXRef.current);
-    if (dragDistance >= DRAG_THRESHOLD_PX) {
-      hasDraggedRef.current = true;
-      suppressClickRef.current = true;
+    if (gesture.move(event.clientX)) {
       const { overshootPx, ratio } = getPointerPosition(event.clientX);
       deformation.setPull(overshootPx);
       setDragRatio(ratio);
@@ -398,18 +396,14 @@ const GlassSwitch = ({
 
   const handlePointerUp: PointerEventHandler<HTMLButtonElement> = (event) => {
     const nextRatio = getPointerRatio(event.clientX);
-    const dragDistance = Math.abs(event.clientX - dragStartXRef.current);
-    const isDragGesture = hasDraggedRef.current || dragDistance >= DRAG_THRESHOLD_PX;
+    const isDragGesture = gesture.up(event.clientX);
 
-    isPointerActiveRef.current = false;
     setDragRatio(null);
     deformation.release();
 
     if (isDragGesture) {
       event.preventDefault();
-      hasDraggedRef.current = true;
-      suppressClickRef.current = true;
-      applyChecked(nextRatio >= 0.5, true);
+      applyChecked(switchCheckedAt(nextRatio), true);
     }
 
     press.holdRelease();
@@ -420,8 +414,7 @@ const GlassSwitch = ({
   };
 
   const handlePointerCancel: PointerEventHandler<HTMLButtonElement> = (event) => {
-    isPointerActiveRef.current = false;
-    suppressClickRef.current = false;
+    gesture.cancel();
     press.cancel();
     setDragRatio(null);
     deformation.release();
@@ -430,15 +423,13 @@ const GlassSwitch = ({
   };
 
   const handleLostPointerCapture: PointerEventHandler<HTMLButtonElement> = (event) => {
-    isPointerActiveRef.current = false;
     deformation.release();
 
     // A completed press keeps its post-release hold; only an interrupted
     // capture (no hold pending) clears the pressed look immediately.
-    if (press.releaseIfIdle()) {
-      suppressClickRef.current = false;
-      setDragRatio(null);
-    }
+    const released = press.releaseIfIdle();
+    gesture.lostCapture(released);
+    if (released) setDragRatio(null);
 
     onLostPointerCapture?.(event as never);
   };
@@ -482,7 +473,7 @@ const GlassSwitch = ({
         aria-labelledby={labelId}
         disabled={disabled}
         onBlur={() => {
-          isPointerActiveRef.current = false;
+          gesture.blur();
           press.cancel();
           setDragRatio(null);
           deformation.release();

@@ -48,3 +48,11 @@ export {
   type GlassTickPhase,
   type GlassTicker,
 } from "./ticker";
+export { trackPointer, type GlassTrackGeometry, type GlassTrackPosition } from "./track";
+export { decimalPlaces, sliderPercent, sliderValueAt, snapSliderValue } from "./slider";
+export {
+  createGlassSwitchGesture,
+  switchCheckedAt,
+  type GlassSwitchGesture,
+  type GlassSwitchGestureOptions,
+} from "./switch";

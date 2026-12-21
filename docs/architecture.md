@@ -144,7 +144,12 @@ Glass cost scales with animated pixels, not element count. The invariants:
   gesture state (`motion/press.ts`, `deformation.ts`, `grab.ts`) is free of
   React and the DOM and stepped with frame deltas; the hooks in
   `react/material/` only feed it pointer events and write its output to
-  elements. Every tuning number is in `motion/constants.ts`.
+  elements. The design-system controls keep no pointer maths of their own:
+  the slider and the switch map the pointer with `motion/track.ts`, step
+  values with `motion/slider.ts`, and tell a tap from a drag with
+  `motion/switch.ts`. Every tuning number, theirs included, is in
+  `motion/constants.ts` (exported as `glassMotion`), so the button and the
+  dropdown's trigger read the same press numbers instead of mirroring them.
 - **Idle is free.** Renderers draw on demand only; the controller skips
   no-op applies via draw keys; `scene/render-gate.ts` (shared
   IntersectionObserver + visibilitychange) suspends offscreen/hidden glass and

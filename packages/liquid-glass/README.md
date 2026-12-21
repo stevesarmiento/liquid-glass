@@ -202,7 +202,14 @@ The state behind the hooks is exported too, free of React and the DOM, for
 controls that are not React components: `createGlassPressMachine`,
 `createGlassPressTween`, `boostGlassLens`, `createGlassDeformationMachine`,
 `computeDeformationTransform`, `createGlassGrabMachine`,
-`computeGrabTransform`. Every tuning number is in `glassMotion`.
+`computeGrabTransform`. So is the arithmetic of the sliding controls:
+`trackPointer` (pointer x → the thumb's position along its track, plus how
+far past the end it is pulled), `sliderPercent` / `snapSliderValue` /
+`sliderValueAt` (range and step maths), and `createGlassSwitchGesture` /
+`switchCheckedAt` (tap versus drag, and the click a drag must swallow).
+
+Every tuning number — the hooks' defaults and the design-system controls'
+own (`BUTTON_*`, `SLIDER_*`, `SWITCH_*`, `DROPDOWN_*`) — is in `glassMotion`.
 
 ```tsx
 import { useRef } from "react";

@@ -100,3 +100,139 @@ export const GRAB_MAX_STRETCH = 0.08;
 export const GRAB_SETTLE_EPSILON_PX = 0.05;
 /** Deflections below this magnitude render as identity. */
 export const GRAB_MIN_DEFLECTION_PX = 1e-3;
+
+// --- Button (the dropdown's trigger presses like one) -----------------------
+//
+// Press feel: the attack is near-instant so the button responds the moment
+// the pointer goes down. On release the material holds its excited state
+// briefly, then relaxes. Keep the hold and the decay SHORT: every ms a
+// released button stays inflated reads as input lag on quick taps (about
+// 250ms release-to-rest here; a 150+300ms tail read as sluggish).
+
+/** How long a button stays excited after a release, in ms. */
+export const BUTTON_PRESS_HOLD_MS = 70;
+/** Button press tween attack, in ms. */
+export const BUTTON_PRESS_TWEEN_IN_MS = 90;
+/** Button press tween release, in ms. */
+export const BUTTON_PRESS_TWEEN_OUT_MS = 180;
+/** Pressed optics: lens scale multiplier at full press. */
+export const BUTTON_PRESS_OPTICS_SCALE = 1.15;
+/** Pressed optics: additive glow at full press. */
+export const BUTTON_PRESS_GLOW_BOOST = 0.45;
+/** Cap for the pressed glow. */
+export const BUTTON_PRESS_MAX_GLOW = 2;
+/**
+ * Glow is the only press-boosted parameter baked into the displacement map,
+ * so quantizing it caps a full press tween at this many + 1 cached maps
+ * (shared by every button of the same optics) instead of one fresh map per
+ * frame. About 0.06 glow per step is sub-perceptual; the scale boost stays
+ * continuous via shader uniforms.
+ */
+export const BUTTON_PRESS_GLOW_STEPS = 8;
+/**
+ * Peak opacity of the press overexposure bloom (0 = off). Deliberately hot —
+ * the additive press reads as light blowing out through the glass.
+ */
+export const BUTTON_PRESS_EXPOSURE = 0.62;
+/** Extra saturation at full press, layered on the resting tint. */
+export const BUTTON_PRESS_SATURATION_BOOST = 0.9;
+/** Cap for the pressed saturation. */
+export const BUTTON_PRESS_MAX_SATURATION = 3;
+/**
+ * Press growth: the WHOLE button (glass face + label) scales up by this much
+ * with the press tween — the material rises toward the finger instead of
+ * compressing. A confident, tactile rise that does not displace neighbouring
+ * layout (transforms do not affect flow).
+ */
+export const BUTTON_PRESS_SCALE_BOOST = 0.16;
+/**
+ * Grab deformation: press-and-drag does not move the button (it is anchored
+ * UI), it stretches the glass toward the pull and bounces back on release.
+ * Subtle on a button: the deflection approaches this many px…
+ */
+export const BUTTON_GRAB_MAX_PX = 8;
+/** …and this fraction of it is applied as translation. */
+export const BUTTON_GRAB_TRANSLATE_FACTOR = 0.4;
+
+// --- Slider ------------------------------------------------------------------
+
+/** How long the thumb stays swollen after a keyboard change, in ms. */
+export const SLIDER_KEYBOARD_HOLD_MS = 320;
+/** Apex stretch of the thumb when pulled past an end, in px (rubberband asymptote). */
+export const SLIDER_DEFORMATION_MAX_PX = 10;
+/** Rubberband falloff of that stretch, in px. */
+export const SLIDER_DEFORMATION_FALLOFF_PX = 80;
+/** Cap of the mid-track velocity lag stretch, in px. */
+export const SLIDER_DEFORMATION_LAG_MAX_PX = 4;
+/** Uniform swell of the thumb while it is held. */
+export const SLIDER_ACTIVE_LENS_SCALE = 1.16;
+
+// --- Switch ------------------------------------------------------------------
+
+/** How long the knob stays swollen after a release, in ms. */
+export const SWITCH_PRESS_HOLD_MS = 320;
+/**
+ * Swell of the knob while it is held, per axis: the height grows past the
+ * track (the press flourish) while the width swells only modestly, so the
+ * held knob stays capsule-shaped instead of ballooning wide.
+ */
+export const SWITCH_ACTIVE_LENS_SCALE_X = 1.5;
+export const SWITCH_ACTIVE_LENS_SCALE_Y = 1.85;
+/** Pointer travel before a press on the switch becomes a drag, in px. */
+export const SWITCH_DRAG_THRESHOLD_PX = 4;
+/** Apex stretch of the knob when pulled past an end, in px (rubberband asymptote). */
+export const SWITCH_DEFORMATION_MAX_PX = 6;
+/** Rubberband falloff of that stretch, in px. */
+export const SWITCH_DEFORMATION_FALLOFF_PX = 60;
+
+// --- Dropdown ----------------------------------------------------------------
+
+/** Menu opening: slightly underdamped, so the menu pops out of the trigger like liquid. */
+export const DROPDOWN_OPEN_SPRING: SpringConfig = { stiffness: 413, damping: 30.7 };
+/** Menu closing: faster and critically damped, so it is reabsorbed without wobble. */
+export const DROPDOWN_CLOSE_SPRING: SpringConfig = { stiffness: 629, damping: 50.2 };
+/** Rest threshold of the open/close morph, in progress units (0..1). */
+export const DROPDOWN_OPEN_SETTLE_EPSILON = 0.002;
+/** How long the menu DOM stays visible after a close starts, in ms. */
+export const DROPDOWN_CLOSE_HIDE_MS = 280;
+/** Open progress at which the menu items start their staggered reveal. */
+export const DROPDOWN_ITEM_REVEAL_PROGRESS = 0.55;
+/** Spring overshoot clamp for the lens interpolation (the gooey "pop"). */
+export const DROPDOWN_MAX_LENS_PROGRESS = 1.1;
+/** Press growth of the trigger's icon; the same rise a button makes. */
+export const DROPDOWN_PRESS_ICON_SCALE = 1.16;
+/** Press growth of the trigger's glass face, expressed in the merged map. */
+export const DROPDOWN_PRESS_FACE_SCALE = 1.16;
+/**
+ * Anisotropic press squish of the trigger, per axis. Off: the press is
+ * uniform growth, matching a button's.
+ */
+export const DROPDOWN_PRESS_SQUISH_X = 0;
+export const DROPDOWN_PRESS_SQUISH_Y = 0;
+/**
+ * Press illumination of the trigger, in the glass itself: a uniform
+ * brightness lift across the blob. "natural" is the material's own subtle
+ * response; "additive" is the hotter, bloom-like grade.
+ */
+export const DROPDOWN_PRESS_BRIGHTNESS: Record<"natural" | "additive", number> = {
+  natural: 0.14,
+  additive: 0.55,
+};
+/** Grab on the open menu: a bigger body than a button, so a bigger deflection, in px. */
+export const DROPDOWN_MENU_GRAB_MAX_PX = 12;
+/** Pointer travel before a menu press becomes a grab, in px (taps stay pure clicks). */
+export const DROPDOWN_MENU_GRAB_ENGAGE_PX = 3;
+/** Fraction of the deflection applied to the menu lens centre. */
+export const DROPDOWN_MENU_GRAB_CENTER_FACTOR = 0.6;
+/** Menu lens growth per px of |deflection| along each axis (stretch toward the pull). */
+export const DROPDOWN_MENU_GRAB_SIZE_FACTOR = 0.5;
+/** Content parallax: the items ride lighter than the glass itself. */
+export const DROPDOWN_MENU_GRAB_CONTENT_FACTOR = 0.3;
+/** Grab on the trigger: the same deflection as a button's, in px. */
+export const DROPDOWN_TRIGGER_GRAB_MAX_PX = 8;
+/** Fraction of the deflection applied to the trigger lens centre. */
+export const DROPDOWN_TRIGGER_GRAB_CENTER_FACTOR = 0.6;
+/** Trigger lens growth per px of |deflection| along each axis. */
+export const DROPDOWN_TRIGGER_GRAB_SIZE_FACTOR = 0.5;
+/** Icon parallax: the icon rides lighter than the glass itself. */
+export const DROPDOWN_TRIGGER_GRAB_CONTENT_FACTOR = 0.3;

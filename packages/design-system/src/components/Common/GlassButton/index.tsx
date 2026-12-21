@@ -18,6 +18,7 @@ import {
 import {
   GlassNode,
   GlassPressEffects,
+  glassMotion,
   isGlassActivationKey,
   useGlassGrab,
   useGlassPress
@@ -57,56 +58,27 @@ import useGlassTheme from "../../../hooks/useGlassTheme";
 import useCanvasSourceStyles from "../../../hooks/useCanvasSourceStyles";
 
 /**
- * Press feel: the attack is near-instant (~90ms) so the button responds the
- * moment the pointer goes down. On release the material holds its excited
- * state briefly (ACTIVE_RELEASE_MS), then relaxes over PRESS_TWEEN_OUT_MS.
- * Keep the hold + decay SHORT: every ms a released button stays inflated
- * reads as input lag on quick taps (~250ms release-to-rest total here; the
- * old 150+300ms tail read as sluggish).
+ * Press, glow and grab tuning (hold and tween times, pressed optics, press
+ * growth, grab reach) lives in liquid-glass's motion constants — one place
+ * for every control, shared with the dropdown's trigger so the two cannot
+ * drift apart. The press growth is applied as a CSS var on the button root
+ * so pointer, keyboard, and the `active` prop all grow identically.
  */
-const ACTIVE_RELEASE_MS = 70;
-/**
- * Pressed-state intensity cue: the glass is always on, so a press raises the
- * lens optics (scaleX/scaleY x 1.15, a touch more glow) instead of mounting
- * the lens. The boost is held for ACTIVE_RELEASE_MS after release.
- */
-const PRESSED_OPTICS_SCALE = 1.15;
-const PRESSED_GLOW_BOOST = 0.45;
-const MAX_GLOW = 2;
-/**
- * Peak opacity of the press overexposure bloom (0 = off). Deliberately hot —
- * the additive press reads as light blowing out through the glass.
- */
-const PRESS_EXPOSURE = 0.62;
-/** Extra saturation at full press, layered on the resting tint. */
-const PRESS_SATURATION_BOOST = 0.9;
-const MAX_SATURATION = 3;
-const PRESS_TWEEN_IN_MS = 90;
-const PRESS_TWEEN_OUT_MS = 180;
-/**
- * Glow is the only press-boosted param baked into the displacement map, so
- * quantizing it caps a full press tween at GLOW_TWEEN_STEPS+1 cached maps
- * (shared by every button of the same optics) instead of one fresh
- * O(mapSize²) generation per frame. ~0.06 glow per step is sub-perceptual;
- * the scale boost stays continuous via shader uniforms.
- */
-const GLOW_TWEEN_STEPS = 8;
-/**
- * Press growth: the WHOLE button (glass face + label) scales up with the
- * press tween — the material rises toward the finger instead of compressing.
- * Applied as a CSS var on the button root so pointer, keyboard, and the
- * `active` prop all grow identically. 10% is a confident, tactile rise that
- * still doesn't displace neighboring layout (transforms don't affect flow).
- */
-const PRESS_SCALE_BOOST = 0.16;
-/**
- * Grab deformation: press-and-drag does not move the button (it is anchored
- * UI), it elastically stretches the glass toward the pull and bounces back on
- * release. Subtle on a button: deflection asymptote 8px, 40% of it applied as
- * translation.
- */
-const GRAB_MAX_PX = 8;
-const GRAB_TRANSLATE_FACTOR = 0.4;
+const {
+  BUTTON_GRAB_MAX_PX,
+  BUTTON_GRAB_TRANSLATE_FACTOR,
+  BUTTON_PRESS_EXPOSURE,
+  BUTTON_PRESS_GLOW_BOOST,
+  BUTTON_PRESS_GLOW_STEPS,
+  BUTTON_PRESS_HOLD_MS,
+  BUTTON_PRESS_MAX_GLOW,
+  BUTTON_PRESS_MAX_SATURATION,
+  BUTTON_PRESS_OPTICS_SCALE,
+  BUTTON_PRESS_SATURATION_BOOST,
+  BUTTON_PRESS_SCALE_BOOST,
+  BUTTON_PRESS_TWEEN_IN_MS,
+  BUTTON_PRESS_TWEEN_OUT_MS
+} = glassMotion;
 
 
 const GlassButton = ({
@@ -169,9 +141,9 @@ const GlassButton = ({
   const press = useGlassPress<HTMLButtonElement>({
     disabled: !isInteractive,
     forcePressed: active === true,
-    holdMs: ACTIVE_RELEASE_MS,
-    tweenInMs: PRESS_TWEEN_IN_MS,
-    tweenOutMs: PRESS_TWEEN_OUT_MS
+    holdMs: BUTTON_PRESS_HOLD_MS,
+    tweenInMs: BUTTON_PRESS_TWEEN_IN_MS,
+    tweenOutMs: BUTTON_PRESS_TWEEN_OUT_MS
   });
   const pressProgress = press.progress;
   // Pressing does not remount the lens; it tweens boosted optics from the
@@ -179,18 +151,18 @@ const GlassButton = ({
   // a one-frame refraction snap). The glow term is quantized so the tween
   // rides the global map cache instead of generating a map per frame.
   const lens = press.boostLens(restingLens, {
-    scale: PRESSED_OPTICS_SCALE,
-    glow: PRESSED_GLOW_BOOST,
-    maxGlow: MAX_GLOW,
-    glowSteps: GLOW_TWEEN_STEPS
+    scale: BUTTON_PRESS_OPTICS_SCALE,
+    glow: BUTTON_PRESS_GLOW_BOOST,
+    maxGlow: BUTTON_PRESS_MAX_GLOW,
+    glowSteps: BUTTON_PRESS_GLOW_STEPS
   });
   // Grab deformation rides its OWN wrapper (GrabLayer) around the lens, so
   // its spring transform composes by nesting with the root press scale.
   // Pointer-only by design — keyboard activation grows but never grabs.
   const grab = useGlassGrab(grabRef, {
     enabled: isInteractive,
-    maxPx: GRAB_MAX_PX,
-    translateFactor: GRAB_TRANSLATE_FACTOR
+    maxPx: BUTTON_GRAB_MAX_PX,
+    translateFactor: BUTTON_GRAB_TRANSLATE_FACTOR
   });
   // The SVG source replica cannot reproduce the live cover slice (it would
   // need scroll-synced rect measurements), so a backdrop upgrades "auto" to
@@ -222,8 +194,8 @@ const GlassButton = ({
       ? {
           ...baseSurfaceTint,
           saturation: Math.min(
-            MAX_SATURATION,
-            baseSurfaceTint.saturation * (1 + PRESS_SATURATION_BOOST * pressProgress)
+            BUTTON_PRESS_MAX_SATURATION,
+            baseSurfaceTint.saturation * (1 + BUTTON_PRESS_SATURATION_BOOST * pressProgress)
           )
         }
       : baseSurfaceTint;
@@ -414,7 +386,7 @@ const GlassButton = ({
           "--lgds-button-height": `${sizePreset.height}px`,
           "--lgds-button-padding-x": `${sizePreset.paddingX}px`,
           // Whole-button press growth, riding the rAF press tween exactly.
-          "--lgds-button-press-scale": 1 + PRESS_SCALE_BOOST * pressProgress,
+          "--lgds-button-press-scale": 1 + BUTTON_PRESS_SCALE_BOOST * pressProgress,
           "--lgds-button-radius": `${lens.radius}px`,
           "--lgds-button-text": theme.component.buttonText,
           ...style
@@ -462,7 +434,7 @@ const GlassButton = ({
               cursor-following hover light was removed by design — the press
               flash carries the state, not pointer position). */}
           {pressHighlight === "additive" && (
-            <GlassPressEffects exposure={PRESS_EXPOSURE} glowIntensity={0} progress={pressProgress} />
+            <GlassPressEffects exposure={BUTTON_PRESS_EXPOSURE} glowIntensity={0} progress={pressProgress} />
           )}
         </Lens>
       </GrabLayer>

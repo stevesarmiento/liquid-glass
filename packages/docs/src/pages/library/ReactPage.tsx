@@ -85,7 +85,7 @@ const MATERIAL_ROWS: PropRow[] = [
     name: "useGlassPress",
     type: "(options?: GlassPressOptions) => GlassPress",
     description:
-      "The glass press state machine: pressed state with a post-release hold (holdMs, default 320ms), a press tween (progress 0..1, ease-out cubic, reduced-motion aware), spreadable handlers with pointer-capture safety and Space/Enter parity, imperative press/holdRelease/releaseIfIdle/cancel for custom gestures, and boostLens for progress-scaled optics (scale ×1.15, +0.45 glow by default). In the design system, GlassButton and GlassDropdown press with holdMs 70 and a 180ms release tween; GlassSwitch keeps the 320ms hold and additionally scales the lens size while active (width ×1.35, height ×1.85 — a geometry boost, distinct from boostLens's optics boost).",
+      "The glass press state machine: pressed state with a post-release hold (holdMs, default 320ms), a press tween (progress 0..1, ease-out cubic, reduced-motion aware), spreadable handlers with pointer-capture safety and Space/Enter parity, imperative press/holdRelease/releaseIfIdle/cancel for custom gestures, and boostLens for progress-scaled optics (scale ×1.15, +0.45 glow by default). In the design system, GlassButton and GlassDropdown press with holdMs 70 and a 180ms release tween; GlassSwitch keeps the 320ms hold and additionally scales the lens size while active (width ×1.5, height ×1.85 — a geometry boost, distinct from boostLens's optics boost).",
   },
   {
     name: "useGlassDeformation",
@@ -104,6 +104,18 @@ const MATERIAL_ROWS: PropRow[] = [
     type: "component",
     description:
       "Optional press visual layer: an overexposure bloom plus a cursor-following light as one absolutely-positioned child. Opacity rides the progress prop inline, so it shares the press tween's easing. Pair with updateGlassPointerLight(el, event) to feed the cursor position as CSS vars with zero re-renders.",
+  },
+  {
+    name: "glassTicker",
+    type: "{ add({ motion?, read?, draw? }) => leave; once(phase, fn) => cancel }",
+    description:
+      "The one frame loop every glass animation shares: each frame runs every subscriber's motion pass (advance springs and tweens), then every read pass (measure the DOM), then every draw pass (write styles, draw canvases) — one requestAnimationFrame per frame however many controls are moving. It stops asking for frames when the last subscriber leaves.",
+  },
+  {
+    name: "motion machines",
+    type: "pure utilities",
+    description:
+      "The state behind the hooks, free of React and the DOM, for controls that are not React components: createGlassPressMachine, createGlassPressTween, boostGlassLens, createGlassDeformationMachine, computeDeformationTransform, createGlassGrabMachine, computeGrabTransform; and the arithmetic of the sliding controls — trackPointer, sliderPercent, snapSliderValue, sliderValueAt, createGlassSwitchGesture, switchCheckedAt. Every tuning number, the design-system controls' included, is in glassMotion.",
   },
   {
     name: "createSpring / rubberband",

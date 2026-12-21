@@ -14,6 +14,10 @@ import { type GlassCanvasSource, type LensParams } from "liquid-glass";
 import {
   GlassNode,
   createGlassPointerVelocityTracker,
+  glassMotion,
+  sliderPercent,
+  sliderValueAt,
+  trackPointer,
   useGlassDeformation,
   useGlassPress,
   type GlassPointerVelocityTracker,
@@ -58,52 +62,8 @@ import useCanvasSourceStyles from "../../../hooks/useCanvasSourceStyles";
 
 const DEFAULT_MIN = 0;
 const DEFAULT_MAX = 100;
-const DEFAULT_STEP = 1;
-const KEYBOARD_ACTIVE_RELEASE_MS = 320;
-const DEFORMATION_MAX_PX = 10;
-const DEFORMATION_FALLOFF_PX = 80;
-const DEFORMATION_LAG_MAX_PX = 4;
-/**
- * Active thumb swell (uniform): rest uses the (Sep 2026, shrunk) preset
- * geometry; active restores the previous tier sizes — 1.16 reproduces every
- * old tier within a pixel (e.g. md 46×26 -> ~54×30).
- */
-const ACTIVE_LENS_SCALE = 1.16;
-
-const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max);
-
-function getPercent(value: number, min: number, max: number): number {
-  if (max <= min) return 0;
-  return ((clamp(value, min, max) - min) / (max - min)) * 100;
-}
-
-function getDecimalPlaces(value: number): number {
-  if (Number.isInteger(value)) return 0;
-
-  const valueString = value.toString().toLowerCase();
-  const exponentParts = valueString.split("e-");
-  if (exponentParts.length === 2) return Number(exponentParts[1]);
-
-  return valueString.split(".")[1]?.length ?? 0;
-}
-
-function snapValueToStep(
-  value: number,
-  min: number,
-  max: number,
-  step: InputHTMLAttributes<HTMLInputElement>["step"],
-): number {
-  const clampedValue = clamp(value, min, max);
-  if (step === "any") return clampedValue;
-
-  const stepValue = Number(step ?? DEFAULT_STEP);
-  if (!Number.isFinite(stepValue) || stepValue <= 0) return clampedValue;
-
-  const snappedValue = min + Math.round((clampedValue - min) / stepValue) * stepValue;
-  const precision = Math.max(getDecimalPlaces(stepValue), getDecimalPlaces(min));
-
-  return Number(clamp(snappedValue, min, max).toFixed(precision));
-}
+// Motion tuning (hold time, deformation reach, active swell) lives in
+// liquid-glass's motion constants: glassMotion.SLIDER_*.
 
 const SliderVisual = ({ inert = false }: { inert?: boolean }) => (
   <Visual aria-hidden={inert ? "true" : undefined}>
@@ -182,13 +142,13 @@ const GlassSlider = ({
   // press tween is skipped (only the boolean is consumed).
   const keyboardPress = useGlassPress({
     forcePressed: active === true,
-    holdMs: KEYBOARD_ACTIVE_RELEASE_MS,
+    holdMs: glassMotion.SLIDER_KEYBOARD_HOLD_MS,
     tween: false
   });
   const currentValue = isControlled ? value : uncontrolledValue;
   currentValueRef.current = currentValue;
 
-  const valuePercent = getPercent(currentValue, min, max);
+  const valuePercent = sliderPercent(currentValue, min, max);
   const valueRatio = valuePercent / 100;
   const sizePreset = GLASS_SLIDER_SIZE_PRESETS[size];
   // Size presets carry the full per-tier optics (derived from
@@ -201,10 +161,10 @@ const GlassSlider = ({
   const deformation = useGlassDeformation(deformRef, {
     enabled: materialDeformation && !disabled,
     sizePx: lens.width,
-    maxPx: DEFORMATION_MAX_PX,
-    falloffPx: DEFORMATION_FALLOFF_PX,
+    maxPx: glassMotion.SLIDER_DEFORMATION_MAX_PX,
+    falloffPx: glassMotion.SLIDER_DEFORMATION_FALLOFF_PX,
     lagEnabled: materialLag,
-    lagMaxPx: DEFORMATION_LAG_MAX_PX,
+    lagMaxPx: glassMotion.SLIDER_DEFORMATION_LAG_MAX_PX,
   });
   const formattedValue = valueFormatter ? valueFormatter(currentValue) : currentValue;
   const formattedValueText =
@@ -232,7 +192,10 @@ const GlassSlider = ({
   }, [controlSize.height, controlSize.width, lens.height, lens.width, valueRatio]);
   const lensSourceX =
     lensGeometry.lensTravelCenterX + (lensGeometry.lensX - lensGeometry.lensTravelCenterX) * 0.86;
-  const lensScale = isGlassActive ? ACTIVE_LENS_SCALE : 1;
+  // Active thumb swell (uniform): rest uses the (Sep 2026, shrunk) preset
+  // geometry; active restores the previous tier sizes — 1.16 reproduces every
+  // old tier within a pixel (e.g. md 46×26 -> ~54×30).
+  const lensScale = isGlassActive ? glassMotion.SLIDER_ACTIVE_LENS_SCALE : 1;
   const renderedLensWidth = lens.width * lensScale;
   const renderedLensHeight = lens.height * lensScale;
   const renderedLensX = lensGeometry.lensX - (renderedLensWidth - lens.width) / 2;
@@ -358,15 +321,15 @@ const GlassSlider = ({
     if (!control) return;
 
     const rect = control.getBoundingClientRect();
-    const travel = Math.max(1, rect.width - lens.width);
-    const pointerOffset = clientX - rect.left - lens.width / 2;
-    const pointerRatio = clamp(pointerOffset / travel, 0, 1);
-    // Signed px past the thumb's clamp point: negative pulls past min,
-    // positive pulls past max, 0 anywhere inside the travel range.
-    const overshootPx =
-      pointerOffset < 0 ? pointerOffset : pointerOffset > travel ? pointerOffset - travel : 0;
+    // overshootPx is the signed px past the thumb's clamp point: negative
+    // pulls past min, positive pulls past max, 0 inside the travel range.
+    const { overshootPx, ratio } = trackPointer(clientX, {
+      left: rect.left,
+      width: rect.width,
+      thumbWidth: lens.width,
+    });
     deformation.setPull(overshootPx, velocityTrackerRef.current?.sample(clientX));
-    const nextValue = snapValueToStep(min + pointerRatio * (max - min), min, max, step);
+    const nextValue = sliderValueAt(ratio, min, max, step);
 
     if (applyValue(nextValue)) dispatchInputChange(nextValue);
   };
