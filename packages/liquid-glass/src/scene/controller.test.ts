@@ -1302,4 +1302,210 @@ describe("LiquidGlassController", () => {
     expect(container.querySelector("canvas")?.style.display).toBe("block");
     controller.destroy();
   });
+
+  it("does not warn about the merged fallback in a production build", () => {
+    vi.stubEnv("NODE_ENV", "production");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { container, source } = createFixture();
+
+    try {
+      const controller = createLiquidGlassController({
+        container,
+        source,
+        engine: createTsLiquidGlassEngine(),
+        lens: { mapSize: 32 },
+        lenses: [{ position: { x: 0.25, y: 0.5 } }, { position: { x: 0.75, y: 0.5 } }],
+      });
+
+      // Still falls back to the first lens; it just says nothing.
+      expect(controller.stats.activeRenderer).toBe("svg");
+      expect(source.style.filter).toContain("url(");
+      expect(warn).not.toHaveBeenCalled();
+      controller.destroy();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("sizes a single lenses[] entry from the entry, not from the shared lens", () => {
+    const { container, source } = createFixture();
+    const controller = createLiquidGlassController({
+      container,
+      source,
+      engine: createTsLiquidGlassEngine(),
+      lens: { width: 140, height: 100, radius: 30, mapSize: 32 },
+      lenses: [{ position: { x: 0.5, y: 0.5 }, width: 60, height: 44, radius: 12 }],
+    });
+
+    const mapImage = container.querySelector("feImage")!;
+    expect(mapImage.getAttribute("width")).toBe("60");
+    expect(mapImage.getAttribute("height")).toBe("44");
+    // Centred in the 320 x 240 source.
+    expect(mapImage.getAttribute("x")).toBe("130");
+    expect(mapImage.getAttribute("y")).toBe("98");
+    controller.destroy();
+  });
+
+  it("records how long the last map took to generate", () => {
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const ts = createTsLiquidGlassEngine();
+    const engine = {
+      ...ts,
+      mode: ts.mode,
+      ready: ts.ready,
+      generateDisplacementMap: (params: Parameters<typeof ts.generateDisplacementMap>[0]) => {
+        clock += 12.5;
+        return ts.generateDisplacementMap(params);
+      },
+    };
+    const { container, source } = createFixture();
+    // A lens no other test uses, so the shared map cache has to generate it.
+    const controller = createLiquidGlassController({
+      container,
+      source,
+      engine,
+      lens: { width: 137, height: 91, radius: 23, mapSize: 32 },
+    });
+
+    expect(controller.stats.lastMapMs).toBe(12.5);
+    controller.destroy();
+  });
+
+  it("destroy() cancels a map regeneration still waiting out a burst", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const { container, source } = createFixture();
+    const controller = createLiquidGlassController({
+      container,
+      source,
+      engine: createTsLiquidGlassEngine(),
+      lens: { mapSize: 32 },
+      pauseOffscreen: false,
+    });
+    const idle = vi.getTimerCount();
+
+    // A second map inside the burst interval: held back on a timer.
+    controller.update({ lens: { mapSize: 32, width: 150 } });
+    flushFrame();
+    expect(vi.getTimerCount()).toBe(idle + 1);
+
+    controller.destroy();
+
+    expect(vi.getTimerCount()).toBe(idle);
+  });
+
+  describe("reduced transparency arriving mid-session", () => {
+    let onChange: ((event: MediaQueryListEvent) => void) | null;
+
+    beforeEach(() => {
+      onChange = null;
+      vi.stubGlobal("matchMedia", (query: string) => ({
+        matches: false,
+        media: query,
+        addEventListener: (_type: string, listener: (event: MediaQueryListEvent) => void) => {
+          onChange = listener;
+        },
+        removeEventListener: vi.fn(),
+      }));
+      class FakeImage {
+        decoding = "";
+        src = "";
+        currentSrc = "";
+        complete = true;
+        naturalWidth = 64;
+        naturalHeight = 48;
+        onload: (() => void) | null = null;
+      }
+      vi.stubGlobal("Image", FakeImage);
+    });
+
+    /** Enough of a 2D context for the CPU renderer (and the scene upload) to run. */
+    function twoDContext() {
+      const pixels = (width: number, height: number) => ({
+        width,
+        height,
+        data: new Uint8ClampedArray(Math.max(1, width * height * 4)),
+      });
+      return {
+        clearRect: vi.fn(),
+        putImageData: vi.fn(),
+        drawImage: vi.fn(),
+        getImageData: (_x: number, _y: number, width: number, height: number) => pixels(width, height),
+        createImageData: (width: number, height: number) => pixels(width, height),
+      };
+    }
+
+    function targetFixture() {
+      const container = document.createElement("div");
+      const source = document.createElement("div");
+      const target = document.createElement("div");
+      document.body.append(container);
+      container.append(source, target);
+      mockRect(container);
+      return { container, source, target };
+    }
+
+    it("takes the CPU canvas down and shows the element again", () => {
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(twoDContext() as never);
+      const { container, source, target } = targetFixture();
+      const controller = createLiquidGlassController({
+        container,
+        source,
+        target,
+        engine: createTsLiquidGlassEngine(),
+        mode: "target",
+        renderer: "canvas",
+        sourceImageUrl: "/image.jpg",
+        lens: { mapSize: 32 },
+      });
+      const canvas = container.querySelector("canvas")!;
+      expect(canvas.style.display).toBe("block");
+      expect(target.style.visibility).toBe("hidden");
+
+      onChange?.({ matches: true } as MediaQueryListEvent);
+      flushFrame();
+
+      expect(canvas.style.display).toBe("none");
+      expect(target.style.visibility).toBe("");
+      expect(target.style.filter).toBe("");
+
+      // And back.
+      onChange?.({ matches: false } as MediaQueryListEvent);
+      flushFrame();
+      expect(canvas.style.display).toBe("block");
+      expect(target.style.visibility).toBe("hidden");
+      controller.destroy();
+    });
+
+    it("takes the WebGL canvas down too", () => {
+      const stub = createStubGl();
+      const twoD = twoDContext();
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+        (type: string) => (type === "webgl2" ? stub.gl : twoD) as never,
+      );
+      const { container, source, target } = targetFixture();
+      const controller = createLiquidGlassController({
+        container,
+        source,
+        target,
+        engine: createTsLiquidGlassEngine(),
+        mode: "target",
+        renderer: "webgl",
+        sourceImageUrl: "/image.jpg",
+        lens: { mapSize: 32 },
+      });
+      expect(controller.stats.activeRenderer).toBe("webgl");
+      const shown = Array.from(container.querySelectorAll("canvas")).filter(
+        (canvas) => canvas.style.display === "block",
+      );
+      expect(shown).toHaveLength(1);
+
+      onChange?.({ matches: true } as MediaQueryListEvent);
+      flushFrame();
+
+      expect(shown[0].style.display).toBe("none");
+      expect(target.style.visibility).toBe("");
+      controller.destroy();
+    });
+  });
 });

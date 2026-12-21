@@ -53,6 +53,28 @@ Consumers install `liquid-glass`. They do not need Rust tooling. Contributors ne
 - `GlassNode` is the React primitive over SVG/canvas local rendering.
 - `GlassSurface` is the decorative surface layer used by component nodes.
 
+### Inside the controller
+
+`scene/controller.ts` decides when to draw and which path draws: the frame
+scheduling, the render gate, resize and reduced-transparency handling, and
+the stats. The paths are separate files under `scene/controller/`, each
+testable without the others:
+
+| File               | What it owns                                                                                                                        |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `types.ts`         | The public option, stats and controller types.                                                                                      |
+| `state.ts`         | Options with defaults filled in, and the renderer that follows from them. Pure.                                                     |
+| `lens-map.ts`      | The single-lens displacement map, regenerated no faster than once per 120 ms during a drag.                                         |
+| `svg-pass.ts`      | Live DOM through an SVG filter: geometry, the map's blob URL, the Safari filter-id refresh.                                         |
+| `image-pass.ts`    | One lens over an image scene, on WebGL or the CPU canvas.                                                                           |
+| `merged-pass.ts`   | Merged lenses over an image scene: one shared map whose alpha is the blob mask.                                                     |
+| `merged-region.ts` | Where merged lenses sit in the container. Pure geometry.                                                                            |
+| `chrome.ts`        | A tint turned into the shader's fill, border, highlight and shadow.                                                                 |
+| `overlays.ts`      | The scene image and the two canvases laid over the container, and the draw keys that let an unchanged apply skip its draw entirely. |
+
+The per-pixel CPU renderer the image paths fall back to is
+`render/cpu/scene-canvas.ts`, next to the other renderers.
+
 The playground has both paths:
 
 - Scene Lens: the original painting demo.
