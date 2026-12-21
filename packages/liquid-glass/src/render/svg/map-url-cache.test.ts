@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { clearDisplacementMapCache } from "../engine/map-cache";
-import { createTsLiquidGlassEngine } from "../engine/ts-engine";
+import { clearDisplacementMapCache } from "../../engine/map-cache";
+import { createTsLiquidGlassEngine } from "../../engine/ts-engine";
 import {
   clearMapUrlCache,
   configureMapUrlCache,

@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { normalizeLensParams } from "../engine/defaults";
-import { clampLensScales } from "../engine/map-slope";
-import { MERGED_ALPHA_DISTANCE_RANGE } from "../engine/merged";
-import { generateDisplacementMap } from "../engine/ts-engine";
-import type { DisplacementMap } from "../engine/types";
-import { createWebglGlassRenderer, type WebglGlassDrawInput } from "./webgl-renderer";
+import { normalizeLensParams } from "../../engine/defaults";
+import { clampLensScales } from "../../engine/map-slope";
+import { MERGED_ALPHA_DISTANCE_RANGE } from "../../engine/merged";
+import { generateDisplacementMap } from "../../engine/ts-engine";
+import type { DisplacementMap } from "../../engine/types";
+import { createWebglGlassRenderer, type WebglGlassDrawInput } from "./renderer";
 import {
   BLUR_FRAGMENT_SHADER_SOURCE,
   GLASS_FRAGMENT_SHADER_SOURCE,
@@ -13,7 +13,7 @@ import {
   MAX_BLUR_TAPS,
   boxMatchedSigma,
   gaussianBlurKernel,
-} from "./webgl-shaders";
+} from "./shaders";
 
 /**
  * Minimal hand-rolled WebGL2 stub: records call names so tests can assert the

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createGlassCompositor, type GlassCompositor } from "../web/glass-compositor";
-import { createWebglGlassRenderer, type WebglGlassDrawInput } from "../web/webgl-renderer";
+import { createGlassCompositor, type GlassCompositor } from "../render/compositor";
+import { createWebglGlassRenderer, type WebglGlassDrawInput } from "../render/webgl/renderer";
 import { pixelGuardFixtures } from "./fixtures";
 import { describePixels, diffPixels, readCanvas, type PixelGrid } from "./pixels";
 

@@ -4,8 +4,8 @@ import {
   clearDisplacementMapCache,
   getCachedDisplacementMap,
   getDisplacementMapCacheStats,
-} from "../engine/map-cache";
-import { createTsLiquidGlassEngine } from "../engine/ts-engine";
+} from "../../engine/map-cache";
+import { createTsLiquidGlassEngine } from "../../engine/ts-engine";
 import { renderLocalGlassCanvas } from "./local-canvas";
 import { boxBlurRgba } from "./render-utils";
 

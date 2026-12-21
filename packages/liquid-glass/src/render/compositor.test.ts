@@ -6,9 +6,9 @@ import {
   createGlassCompositor,
   getSharedGlassCompositor,
   resetSharedGlassCompositorForTests,
-} from "./glass-compositor";
-import { createStub2dCanvas, createStubGl, createStubGlCanvas } from "./test-stub-gl";
-import type { WebglGlassDrawInput } from "./webgl-renderer";
+} from "./compositor";
+import { createStub2dCanvas, createStubGl, createStubGlCanvas } from "./webgl/test-stub-gl";
+import type { WebglGlassDrawInput } from "./webgl/renderer";
 
 function makeMap(size = 4): DisplacementMap {
   return { width: size, height: size, rgba: new Uint8ClampedArray(size * size * 4).fill(128) };

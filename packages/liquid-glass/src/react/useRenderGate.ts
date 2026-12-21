@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useState } from "react";
 
-import { createRenderGate, type RenderGate, type RenderGateOptions } from "../web/render-gate";
+import { createRenderGate, type RenderGate, type RenderGateOptions } from "../scene/render-gate";
 
 /**
  * React adapter for the render gate: true while the element is (near-)visible

@@ -2,7 +2,7 @@ import { normalizeLensParams } from "../engine/defaults";
 import { MERGED_ALPHA_DISTANCE_RANGE, generateMergedDisplacementMap } from "../engine/merged";
 import { createTsLiquidGlassEngine } from "../engine/ts-engine";
 import type { LensParams } from "../engine/types";
-import type { WebglGlassChrome, WebglGlassDrawInput } from "../web/webgl-renderer";
+import type { WebglGlassChrome, WebglGlassDrawInput } from "../render/webgl/renderer";
 
 /**
  * Deterministic draw inputs for the real-browser suites. Everything is built

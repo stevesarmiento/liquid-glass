@@ -31,19 +31,19 @@ export {
   getMapUrlCacheStats,
   type MapUrlCacheOptions,
   type MapUrlCacheStats,
-} from "./web/map-url-cache";
+} from "./render/svg/map-url-cache";
 export {
   countMapGeneratedOutsideCache,
   getGlassPerfSnapshot,
   resetGlassPerfCounters,
   type GlassDrawBackend,
   type GlassPerfSnapshot,
-} from "./web/perf-stats";
+} from "./scene/perf-stats";
 export {
   createRenderGate,
   type RenderGate,
   type RenderGateOptions,
-} from "./web/render-gate";
+} from "./scene/render-gate";
 export {
   createGlassQualityGovernor,
   getGlassQualityLevel,
@@ -52,7 +52,7 @@ export {
   subscribeGlassQuality,
   type GlassQualityGovernorOptions,
   type GlassQualityLevel,
-} from "./web/quality";
+} from "./scene/quality";
 export {
   colorMatrixForScale,
   colorMatrixStringForScale,
@@ -88,16 +88,16 @@ export {
   getGlassFilterBleed,
   getGlassFilterPrimitiveVersion,
   getGlassFilterVersion,
-} from "./web/filter-version";
-export { isSafari } from "./web/is-safari";
-export { renderLocalGlassCanvas } from "./web/local-canvas";
+} from "./render/svg/filter-version";
+export { isSafari } from "./scene/is-safari";
+export { renderLocalGlassCanvas } from "./render/cpu/local-canvas";
 export {
   GLASS_TINTS,
   createGlassTint,
   parseCssColor,
   resolveGlassTint,
   withTintBackgroundAlpha,
-} from "./web/tints";
+} from "./render/tints";
 export type {
   ActiveLiquidGlassEngineMode,
   DisplacementMap,
@@ -121,8 +121,8 @@ export type {
   GlassRendererMode,
   LocalGlassCanvasRenderInput,
   LocalGlassCanvasRenderResult,
-} from "./web/local-canvas";
-export type { GlassTint, GlassTintInput, GlassTintName, GlassTintPreset, ParsedCssColor } from "./web/tints";
+} from "./render/cpu/local-canvas";
+export type { GlassTint, GlassTintInput, GlassTintName, GlassTintPreset, ParsedCssColor } from "./render/tints";
 export {
   DEFAULT_MERGED_BLEND,
   createLiquidGlassController,
@@ -131,7 +131,7 @@ export {
   type LiquidGlassControllerOptions,
   type LiquidGlassControllerStats,
   type LiquidGlassRenderer,
-} from "./web/controller";
+} from "./scene/controller";
 export {
   createWebglGlassRenderer,
   type WebglGlassChrome,
@@ -141,14 +141,14 @@ export {
   type WebglGlassRendererOptions,
   type WebglGlassSceneSource,
   type WebglGlassViewport,
-} from "./web/webgl-renderer";
+} from "./render/webgl/renderer";
 export {
   buildLocalGlassDrawInput,
   renderLocalGlassWebgl,
   type LocalGlassDrawBuild,
   type LocalGlassDrawSpec,
   type LocalGlassWebglRenderInput,
-} from "./web/webgl-local";
+} from "./render/webgl/local";
 export {
   createGlassCompositor,
   getSharedGlassCompositor,
@@ -157,9 +157,9 @@ export {
   type GlassCompositor,
   type GlassCompositorInstance,
   type GlassCompositorTarget,
-} from "./web/glass-compositor";
+} from "./render/compositor";
 export {
   boxMatchedSigma,
   gaussianBlurKernel,
   type GaussianBlurKernel,
-} from "./web/webgl-shaders";
+} from "./render/webgl/shaders";

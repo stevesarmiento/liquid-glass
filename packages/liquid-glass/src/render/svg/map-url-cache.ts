@@ -1,12 +1,12 @@
-import { displacementMapCacheKey, getCachedDisplacementMap } from "../engine/map-cache";
-import type { LensParams, LiquidGlassEngine } from "../engine/types";
+import { displacementMapCacheKey, getCachedDisplacementMap } from "../../engine/map-cache";
+import type { LensParams, LiquidGlassEngine } from "../../engine/types";
 import { displacementMapToPngDataUrl } from "./png";
 
 /**
  * Cached PNG data-URL encoding of displacement maps for the SVG filter path.
  * `displacementMapToPngDataUrl` is itself O(mapSize²) plus a PNG encode, so
  * the SVG path benefits from the same cross-instance sharing as the raw map
- * cache. Lives in `web/` (not `engine/`) because PNG encoding needs the DOM.
+ * cache. Lives in `render/svg/` (not `engine/`) because PNG encoding needs the DOM.
  *
  * Byte-budgeted LRU mirroring `engine/map-cache.ts` (the old fixed 32-entry
  * cap could be fully evicted by a single resize burst). Budgeted by

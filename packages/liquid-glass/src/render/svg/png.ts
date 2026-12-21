@@ -1,4 +1,4 @@
-import type { DisplacementMap } from "../engine/types";
+import type { DisplacementMap } from "../../engine/types";
 
 let canvas: HTMLCanvasElement | null = null;
 let context: CanvasRenderingContext2D | null = null;

@@ -19,23 +19,23 @@ import {
 } from "../engine/map-slope";
 import { colorMatrixStringForScale, mapKey } from "../engine/ts-engine";
 import type { LensParams, LiquidGlassEngineMode } from "../engine/types";
-import { getGlassFilterBleed, getGlassFilterPrimitiveVersion } from "../web/filter-version";
+import { getGlassFilterBleed, getGlassFilterPrimitiveVersion } from "../render/svg/filter-version";
 import {
   renderLocalGlassCanvas,
   type GlassCanvasSource,
   type GlassRendererMode,
-} from "../web/local-canvas";
-import { getSharedGlassCompositor, type GlassCompositorInstance } from "../web/glass-compositor";
-import { getCachedDisplacementMapPngUrl } from "../web/map-url-cache";
-import { countGlassDraw } from "../web/perf-stats";
-import { buildLocalGlassDrawInput } from "../web/webgl-local";
+} from "../render/cpu/local-canvas";
+import { getSharedGlassCompositor, type GlassCompositorInstance } from "../render/compositor";
+import { getCachedDisplacementMapPngUrl } from "../render/svg/map-url-cache";
+import { countGlassDraw } from "../scene/perf-stats";
+import { buildLocalGlassDrawInput } from "../render/webgl/local";
 import {
   resolveGlassTint,
   withTintBackgroundAlpha,
   type GlassTint,
   type GlassTintInput,
   type GlassTintName,
-} from "../web/tints";
+} from "../render/tints";
 import { GlassSurface, type GlassTone } from "./GlassSurface";
 import { ensureLiquidGlassStyles } from "./inject-styles";
 import { useGlassQualityLevel } from "./useGlassQualityLevel";

@@ -13,10 +13,10 @@ import type {
   LiquidGlassRenderMode,
   MergedMapInput,
 } from "../engine/types";
-import { setAttr, setHref, setStyle } from "./dom";
+import { setAttr, setHref, setStyle } from "../render/svg/dom";
 import { isSafari } from "./is-safari";
 import { countGlassDraw, countMapGeneratedOutsideCache } from "./perf-stats";
-import { displacementMapToPngBlobUrl, revokeMapBlobUrl } from "./png";
+import { displacementMapToPngBlobUrl, revokeMapBlobUrl } from "../render/svg/png";
 import { createRenderGate, type RenderGate } from "./render-gate";
 import {
   CANVAS_STRENGTH,
@@ -26,16 +26,16 @@ import {
   sampleGlassChannel,
   sampleMapDistance,
   specularAlpha,
-} from "./render-utils";
-import { createSvgFilter, type SvgFilterElements } from "./svg-filter";
+} from "../render/cpu/render-utils";
+import { createSvgFilter, type SvgFilterElements } from "../render/svg/filter";
 import {
   parseCssColor,
   resolveGlassTint,
   type GlassTint,
   type GlassTintInput,
   type GlassTintName,
-} from "./tints";
-import { createWebglGlassRenderer, type WebglGlassChrome, type WebglGlassRenderer } from "./webgl-renderer";
+} from "../render/tints";
+import { createWebglGlassRenderer, type WebglGlassChrome, type WebglGlassRenderer } from "../render/webgl/renderer";
 
 export interface LiquidGlassControllerStats {
   activeEngine: "wasm" | "ts";

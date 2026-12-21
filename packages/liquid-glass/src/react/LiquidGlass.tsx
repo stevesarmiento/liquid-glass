@@ -15,8 +15,8 @@ import {
   createLiquidGlassController,
   type LensInstanceInput,
   type LiquidGlassController,
-} from "../web/controller";
-import type { GlassTintInput, GlassTintName } from "../web/tints";
+} from "../scene/controller";
+import type { GlassTintInput, GlassTintName } from "../render/tints";
 
 export interface LiquidGlassProps {
   children: ReactNode;

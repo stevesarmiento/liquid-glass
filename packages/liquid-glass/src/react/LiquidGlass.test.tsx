@@ -7,7 +7,7 @@ import type {
   LensInstanceInput,
   LiquidGlassController,
   LiquidGlassControllerOptions,
-} from "../web/controller";
+} from "../scene/controller";
 
 import { LiquidGlass } from "./LiquidGlass";
 
@@ -22,8 +22,8 @@ const { createControllerMock, actualHolder } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("../web/controller", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../web/controller")>();
+vi.mock("../scene/controller", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../scene/controller")>();
   actualHolder.create = actual.createLiquidGlassController;
   return { ...actual, createLiquidGlassController: createControllerMock };
 });

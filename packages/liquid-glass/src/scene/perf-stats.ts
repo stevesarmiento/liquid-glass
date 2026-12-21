@@ -1,5 +1,5 @@
 import { getDisplacementMapCacheStats } from "../engine/map-cache";
-import { getMapUrlCacheStats } from "./map-url-cache";
+import { getMapUrlCacheStats } from "../render/svg/map-url-cache";
 import { getGlassQualityLevel, noteGlassWork } from "./quality";
 
 /**

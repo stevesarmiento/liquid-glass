@@ -3,9 +3,9 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearDisplacementMapCache, getDisplacementMapCacheStats } from "../engine/map-cache";
-import { resetSharedGlassCompositorForTests } from "../web/glass-compositor";
-import { clearMapUrlCache } from "../web/map-url-cache";
-import { createStubGl } from "../web/test-stub-gl";
+import { resetSharedGlassCompositorForTests } from "../render/compositor";
+import { clearMapUrlCache } from "../render/svg/map-url-cache";
+import { createStubGl } from "../render/webgl/test-stub-gl";
 import { GlassNode } from "./GlassNode";
 import { GlassSurface } from "./GlassSurface";
 import { ensureLiquidGlassStyles } from "./inject-styles";

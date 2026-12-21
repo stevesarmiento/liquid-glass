@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { normalizeLensParams, quantizeLensSizeUp } from "../engine/defaults";
 import type { ResolvedLensParams } from "../engine/types";
-import { countMapSettleRebuild, countMapTransientHold } from "../web/perf-stats";
+import { countMapSettleRebuild, countMapTransientHold } from "../scene/perf-stats";
 
 /** Quiet time after the last size change before regenerating at exact size. */
 export const DEFAULT_RESIZE_SETTLE_MS = 120;

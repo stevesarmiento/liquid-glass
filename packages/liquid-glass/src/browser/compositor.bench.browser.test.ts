@@ -1,7 +1,7 @@
 import { it } from "vitest";
 
-import { createGlassCompositor } from "../web/glass-compositor";
-import type { WebglGlassDrawInput } from "../web/webgl-renderer";
+import { createGlassCompositor } from "../render/compositor";
+import type { WebglGlassDrawInput } from "../render/webgl/renderer";
 import { makeMergedInput, makeRectInput, makeScene } from "./fixtures";
 
 /**

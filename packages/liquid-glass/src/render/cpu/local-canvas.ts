@@ -1,9 +1,9 @@
-import { normalizeLensParams } from "../engine/defaults";
-import { createLiquidGlassEngine } from "../engine/create-engine";
-import { getCachedDisplacementMap } from "../engine/map-cache";
-import { clampLensScales } from "../engine/map-slope";
-import type { LensParams, LiquidGlassEngine } from "../engine/types";
-import { countGlassDraw } from "./perf-stats";
+import { normalizeLensParams } from "../../engine/defaults";
+import { createLiquidGlassEngine } from "../../engine/create-engine";
+import { getCachedDisplacementMap } from "../../engine/map-cache";
+import { clampLensScales } from "../../engine/map-slope";
+import type { LensParams, LiquidGlassEngine } from "../../engine/types";
+import { countGlassDraw } from "../../scene/perf-stats";
 import {
   CANVAS_STRENGTH,
   applyCanvasBlur,

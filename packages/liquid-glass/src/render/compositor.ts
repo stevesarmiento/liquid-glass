@@ -7,7 +7,7 @@ import {
   glassWebglContextCreated,
   glassWebglContextDestroyed,
   glassWebglContextLost,
-} from "./perf-stats";
+} from "../scene/perf-stats";
 import {
   clampPixelRatio,
   createLinearMapTexture,
@@ -21,7 +21,7 @@ import {
   uploadMapTexture,
   type GlResources,
   type WebglGlassDrawInput,
-} from "./webgl-renderer";
+} from "./webgl/renderer";
 
 /**
  * Shared glass compositor: ONE WebGL2 context per page for every

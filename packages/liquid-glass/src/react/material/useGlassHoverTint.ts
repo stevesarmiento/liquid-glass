@@ -7,7 +7,7 @@ import {
   type GlassTint,
   type GlassTintInput,
   type GlassTintName,
-} from "../../web/tints";
+} from "../../render/tints";
 
 /** Default background-alpha boost applied to the hover tint. */
 const DEFAULT_OPACITY_BOOST = 0.08;

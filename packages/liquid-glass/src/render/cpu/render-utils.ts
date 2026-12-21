@@ -1,5 +1,5 @@
-import { MERGED_ALPHA_DISTANCE_RANGE } from "../engine/merged";
-import type { DisplacementMap, LensParams } from "../engine/types";
+import { MERGED_ALPHA_DISTANCE_RANGE } from "../../engine/merged";
+import type { DisplacementMap, LensParams } from "../../engine/types";
 
 /**
  * Default displacement strength for the canvas renderers. Kept exported as a

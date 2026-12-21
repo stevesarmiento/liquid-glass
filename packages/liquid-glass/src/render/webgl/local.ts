@@ -1,11 +1,11 @@
-import { createLiquidGlassEngine } from "../engine/create-engine";
-import { normalizeLensParams } from "../engine/defaults";
-import { getCachedDisplacementMap } from "../engine/map-cache";
-import type { LensParams, LiquidGlassEngine } from "../engine/types";
-import type { GlassCanvasSource } from "./local-canvas";
-import { addGlassStageTime, glassNow } from "./perf-stats";
-import { CANVAS_STRENGTH, resizeCanvas } from "./render-utils";
-import type { WebglGlassDrawInput, WebglGlassRenderer } from "./webgl-renderer";
+import { createLiquidGlassEngine } from "../../engine/create-engine";
+import { normalizeLensParams } from "../../engine/defaults";
+import { getCachedDisplacementMap } from "../../engine/map-cache";
+import type { LensParams, LiquidGlassEngine } from "../../engine/types";
+import type { GlassCanvasSource } from "../cpu/local-canvas";
+import { addGlassStageTime, glassNow } from "../../scene/perf-stats";
+import { CANVAS_STRENGTH, resizeCanvas } from "../cpu/render-utils";
+import type { WebglGlassDrawInput, WebglGlassRenderer } from "./renderer";
 
 /**
  * WebGL twin of renderLocalGlassCanvas: draws the component's local source
