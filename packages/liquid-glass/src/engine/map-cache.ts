@@ -18,8 +18,8 @@ import type { DisplacementMap, LensParams, LiquidGlassEngine } from "./types";
  * Storage is a WeakMap keyed by engine instance so custom/test engines never
  * collide with the shared one and drop their cache when collected. The inner
  * Map's insertion order doubles as the LRU order. The key includes the live
- * `engine.mode` so the auto engine's ts→wasm upgrade naturally invalidates
- * stale TS-generated entries (they age out via the byte budget).
+ * `engine.mode`, so an engine that changes mode while it runs never serves
+ * maps generated under the other one (they age out via the byte budget).
  */
 
 interface MapCacheEntry {

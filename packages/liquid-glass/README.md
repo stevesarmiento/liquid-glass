@@ -10,8 +10,8 @@ This package is early and moving quickly. It is ready for experimentation, but A
 The package exposes:
 
 - deterministic lens math and displacement map generation
-- TypeScript fallback engine
-- optional Rust/WASM engine
+- TypeScript engine (the default)
+- optional Rust/WASM engine (`mode: "wasm"`)
 - scene-level DOM/SVG, canvas, and WebGL2 controller
 - component-local canvas and WebGL2 renderers
 - React primitives via `liquid-glass/react`
@@ -27,19 +27,27 @@ bun add liquid-glass
 ```ts
 import { createLiquidGlassEngine, getSharedLiquidGlassEngine, normalizeLensParams } from "liquid-glass";
 
-// Shared, cached per mode — preferred so N components reuse one engine.
-const engine = getSharedLiquidGlassEngine({ mode: "auto" });
+// Shared — preferred so N components reuse one engine.
+const engine = getSharedLiquidGlassEngine();
 
 // Or construct a private instance explicitly.
-const ownEngine = createLiquidGlassEngine({ mode: "ts" });
+const ownEngine = createLiquidGlassEngine();
 
 const lens = normalizeLensParams({ width: 180, height: 120 });
 const map = engine.generateDisplacementMap(lens);
 ```
 
-### WASM loading
+The default engine (`mode: "auto"`, same as `"ts"`) is TypeScript: ready
+synchronously, nothing to download. `mode: "wasm"` opts in to the Rust/WASM
+build of the same maths, which produces the same maps within one byte step.
+It is not the default because it is not faster: measured across map sizes
+from 32 to 1024 px, the TypeScript engine is 1.0–1.3x faster in V8 and
+1.2–1.7x faster in JavaScriptCore (`bun run bench:engine`,
+`bun run bench:browser`).
 
-The WASM engine is loaded through the package's `#wasm` subpath import
+### WASM loading (opt-in)
+
+With `mode: "wasm"`, the WASM engine is loaded through the package's `#wasm` subpath import
 (`package.json` `"imports"`), which resolves to the wasm-pack glue at
 `wasm/liquid_glass_core.js`. Node, Vite, webpack 5, and esbuild all resolve
 subpath imports, and the glue locates `liquid_glass_core_bg.wasm` with
@@ -47,9 +55,8 @@ subpath imports, and the glue locates `liquid_glass_core_bg.wasm` with
 asset automatically.
 
 If loading fails (e.g. plain Node, where `fetch` cannot read `file:` URLs),
-the engine warns once in development, `engine.ready` rejects with the error
-(`createLiquidGlassEngine({ mode: "auto" })` swallows it), and everything
-transparently falls back to the TypeScript engine.
+the engine warns once in development, `engine.ready` rejects with the error,
+and the engine keeps serving maps from the TypeScript implementation.
 
 ## Styles
 

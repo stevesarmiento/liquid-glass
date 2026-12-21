@@ -247,10 +247,18 @@ export function GlassNode({
   }, []);
 
   useEffect(() => {
+    // A TS engine produces the same maps before and after `ready`, so there
+    // is nothing to redraw when it settles. Only an engine that changes what
+    // it generates once loaded (WASM) needs the second pass.
+    if (engine.mode === "ts") return;
     let cancelled = false;
-    void engine.ready.then(() => {
-      if (!cancelled) setReadyVersion((version) => version + 1);
-    });
+    void engine.ready.then(
+      () => {
+        if (!cancelled) setReadyVersion((version) => version + 1);
+      },
+      // Load failure: the engine keeps serving TS maps; nothing to redraw.
+      () => undefined,
+    );
 
     return () => {
       cancelled = true;

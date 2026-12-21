@@ -12,8 +12,8 @@ The Rust crate owns deterministic math:
 
 The TypeScript package owns platform ergonomics:
 
-- a pure TypeScript fallback engine
-- an auto-upgrading WASM engine wrapper
+- the TypeScript engine (the web default)
+- an opt-in loader for the Rust/WASM build of the same maths
 - scene-level DOM/SVG, canvas, and WebGL2 filter orchestration
 - component-local SVG, canvas, and WebGL2 node rendering
 - React primitives and hooks
@@ -46,7 +46,7 @@ Consumers install `liquid-glass`. They do not need Rust tooling. Contributors ne
 
 ## Public Rendering Layers
 
-- `createLiquidGlassEngine` is the math boundary. It chooses TS or WASM and returns deterministic displacement maps.
+- `createLiquidGlassEngine` is the math boundary. It returns deterministic displacement maps from the TypeScript engine by default, or from the Rust/WASM build with `mode: "wasm"`. TS is the default because it measured faster than WASM in both V8 and JavaScriptCore at every map size (`bun run bench:engine`, `bun run bench:browser`); the Rust core stays the portable reference for native adapters, held to byte parity by `engine/parity.test.ts`.
 - `createLiquidGlassController` is the scene-level browser adapter. Use it for a floating lens over DOM/image content.
 - `createWebglGlassRenderer` is the GPU adapter for image/canvas scenes. The controller and `GlassNode` prefer it automatically where the canvas path applies; it is also usable standalone for video/canvas pipelines.
 - `renderLocalGlassCanvas` is the component-local canvas adapter. Use it when a component can draw its own local source scene (`renderLocalGlassWebgl` is its GPU twin).

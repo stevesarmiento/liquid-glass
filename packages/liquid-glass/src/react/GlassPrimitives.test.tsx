@@ -376,13 +376,9 @@ describe("glass React primitives", () => {
       root.render(webglNodes(5));
     });
     expect(host.querySelectorAll("canvas").length).toBe(5);
-    // Mounting is two commits today (the engine-ready bump redraws once), and
-    // each commit is one flush that carries all five nodes — never five
-    // flushes of one.
-    const mounted = getGlassPerfSnapshot().compositor;
-    expect(mounted.flushes).toBeGreaterThanOrEqual(1);
-    expect(mounted.flushes).toBeLessThanOrEqual(2);
-    expect(mounted.instances).toBe(mounted.flushes * 5);
+    // Mounting five nodes is one flush that carries all five — not five
+    // flushes of one, and not a second pass when the engine reports ready.
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 5 });
     // Each node's canvas was sized by the flush (32x20 lens at the test DPR).
     for (const canvas of host.querySelectorAll("canvas")) {
       expect(canvas.width).toBeGreaterThanOrEqual(32);

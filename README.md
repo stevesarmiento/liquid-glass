@@ -33,7 +33,7 @@ This project is early and moving quickly. The core package is usable for experim
 `liquid-glass` currently covers several layers:
 
 - deterministic lens normalization, geometry, and displacement-map generation
-- TypeScript and Rust/WASM engine modes, with automatic fallback
+- TypeScript engine by default, with an opt-in Rust/WASM build of the same maths (byte parity, automatic fallback)
 - DOM/SVG filtering for live HTML scenes
 - WebGL2 and CPU canvas renderers for image/canvas-backed scenes
 - component-local rendering via `GlassNode`, `GlassSurface`, and local canvas/WebGL helpers
