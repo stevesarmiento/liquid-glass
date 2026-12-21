@@ -8,7 +8,12 @@ import { vi } from "vitest";
 export interface StubGlOptions {
   /** Expose `EXT_disjoint_timer_query_webgl2` and the query methods. */
   timerQueries?: boolean;
+  /** Expose `KHR_parallel_shader_compile`; the test then says when the programs are done (`compile.complete`). */
+  parallelCompile?: boolean;
 }
+
+/** `KHR_parallel_shader_compile`'s `COMPLETION_STATUS_KHR`. */
+const COMPLETION_STATUS_KHR = 0x91b1;
 
 export function createStubGl(options: StubGlOptions = {}) {
   const calls: string[] = [];
@@ -40,6 +45,21 @@ export function createStubGl(options: StubGlOptions = {}) {
     begun: 0,
     ended: 0,
     deleted: 0,
+  };
+  /** Shader-build state the test can steer, and what was asked about it. */
+  const compile = {
+    /** What `COMPLETION_STATUS_KHR` answers (with `parallelCompile`). */
+    complete: false,
+    /** What `COMPILE_STATUS` answers. */
+    compileOk: true,
+    /** What `LINK_STATUS` answers. */
+    linkOk: true,
+    /** Times `COMPILE_STATUS` or `LINK_STATUS` was asked for: in a browser each one waits for the build. */
+    statusQueries: 0,
+    /** Times `COMPLETION_STATUS_KHR` was asked for (never waits). */
+    completionQueries: 0,
+    /** The type of every shader created, in order. */
+    shaderTypes: [] as number[],
   };
   const record =
     (name: string) =>
@@ -81,17 +101,31 @@ export function createStubGl(options: StubGlOptions = {}) {
   });
   let contextLost = false;
   Object.assign(gl, {
-    createShader: () => ({}),
+    createShader: (type: number) => {
+      compile.shaderTypes.push(type);
+      return {};
+    },
     shaderSource: record("shaderSource"),
     compileShader: record("compileShader"),
-    getShaderParameter: () => true,
-    getShaderInfoLog: () => "",
+    getShaderParameter: () => {
+      compile.statusQueries += 1;
+      return compile.compileOk;
+    },
+    getShaderInfoLog: () => "shader log",
     deleteShader: record("deleteShader"),
     createProgram: () => ({}),
     attachShader: record("attachShader"),
     linkProgram: record("linkProgram"),
-    getProgramParameter: () => true,
-    getProgramInfoLog: () => "",
+    getProgramParameter: (_program: unknown, name: number) => {
+      if (name === COMPLETION_STATUS_KHR) {
+        compile.completionQueries += 1;
+        return compile.complete;
+      }
+      compile.statusQueries += 1;
+      return compile.linkOk;
+    },
+    getProgramInfoLog: () => "program log",
+    flush: record("flush"),
     deleteProgram: record("deleteProgram"),
     createBuffer: () => ({}),
     bindBuffer: record("bindBuffer"),
@@ -150,7 +184,11 @@ export function createStubGl(options: StubGlOptions = {}) {
     clear: record("clear"),
     isContextLost: () => contextLost,
     getExtension: (name: string) => {
+      calls.push(`getExtension:${name}`);
       if (name === "WEBGL_lose_context") return { loseContext: record("loseContext") };
+      if (name === "KHR_parallel_shader_compile" && options.parallelCompile) {
+        return { COMPLETION_STATUS_KHR };
+      }
       if (name === "EXT_disjoint_timer_query_webgl2" && options.timerQueries) {
         return { TIME_ELAPSED_EXT: 0x88bf, GPU_DISJOINT_EXT: 0x8fbb };
       }
@@ -190,6 +228,7 @@ export function createStubGl(options: StubGlOptions = {}) {
     drawTargets,
     uniformCalls,
     timer,
+    compile,
     setContextLost(value: boolean) {
       contextLost = value;
     },

@@ -27,6 +27,7 @@ function snapshot(overrides: Partial<GlassPerfSnapshot> = {}): GlassPerfSnapshot
     compositor: { flushes: 0, instances: 0 },
     gpu: { ms: 0, samples: 0, supported: null },
     webglContexts: { created: 1, destroyed: 0, active: 1, lost: 0 },
+    programs: { builds: 0, parallel: null, blockedMs: 0, readyMs: 0 },
     qualityLevel: 0,
     ...overrides,
   };
@@ -40,6 +41,21 @@ describe("formatPerfOverlay", () => {
     expect(text).toContain("cpu ms/s source 0.0  blur 0.0  glass 0.0  blit 0.0");
     expect(text).toContain("flush/s  0  (0 per flush)");
     expect(text).toContain("gpu      —");
+  });
+
+  it("reports shader program builds as totals, and whether they ran in the background", () => {
+    expect(formatPerfOverlay(snapshot(), snapshot(), 0.5)).toContain("shaders  —");
+    const background = snapshot({ programs: { builds: 1, parallel: true, blockedMs: 1.24, readyMs: 5.61 } });
+    // Totals: the same line whatever the earlier snapshot held.
+    for (const previous of [snapshot(), background]) {
+      expect(formatPerfOverlay(previous, background, 0.5)).toContain(
+        "shaders  1 build  1.2 ms main thread  ready in 5.6 ms  (background)",
+      );
+    }
+    const waited = snapshot({ programs: { builds: 2, parallel: false, blockedMs: 18, readyMs: 18 } });
+    const text = formatPerfOverlay(snapshot(), waited, 0.5);
+    expect(text).toContain("shaders  2 builds  18.0 ms main thread  ready in 18.0 ms");
+    expect(text).not.toContain("(background)");
   });
 
   it("derives per-second rates from the snapshot delta", () => {

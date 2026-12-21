@@ -32,6 +32,13 @@ export function formatPerfOverlay(
         ? `gpu      ${msPerSecond(next.gpu.ms, previous.gpu.ms)} ms/s  (${((next.gpu.ms - previous.gpu.ms) / gpuSamples).toFixed(3)} ms/flush)`
         : "gpu      —";
 
+  // Totals, not rates: shader programs are built once per GL context.
+  const { programs } = next;
+  const programsLine =
+    programs.builds === 0
+      ? "shaders  —"
+      : `shaders  ${programs.builds} build${programs.builds === 1 ? "" : "s"}  ${programs.blockedMs.toFixed(1)} ms main thread  ready in ${programs.readyMs.toFixed(1)} ms${programs.parallel ? "  (background)" : ""}`;
+
   const stage = (name: keyof GlassPerfSnapshot["stages"]) =>
     msPerSecond(next.stages[name].ms, previous.stages[name].ms);
 
@@ -42,6 +49,7 @@ export function formatPerfOverlay(
     `cpu ms/s source ${stage("source")}  blur ${stage("blur")}  glass ${stage("glass")}  blit ${stage("blit")}`,
     `flush/s  ${rate(next.compositor.flushes, previous.compositor.flushes)}  (${perFlush} per flush)`,
     gpuLine,
+    programsLine,
     `gl ctx   ${next.webglContexts.active} active (${next.webglContexts.created} created)  q${next.qualityLevel}`,
   ].join("\n");
 }

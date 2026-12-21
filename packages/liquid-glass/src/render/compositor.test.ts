@@ -78,6 +78,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   resetSharedGlassCompositorForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -1920,5 +1921,500 @@ describe("getSharedGlassCompositor", () => {
       });
       expect(getSharedGlassCompositor()).not.toBeNull();
     });
+  });
+});
+
+describe("building the shader programs in the background", () => {
+  function setup() {
+    vi.useFakeTimers();
+    const stub = createStubGl({ parallelCompile: true });
+    const glCanvas = createStubGlCanvas(stub.gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas })!;
+    /** Lets the programs finish and the poll notice. */
+    const finishBuild = () => {
+      stub.compile.complete = true;
+      vi.advanceTimersByTime(4);
+    };
+    return { ...stub, glCanvas, compositor, finishBuild };
+  }
+  /** Runs the microtask flush an `update()` schedules. */
+  const microtask = () => Promise.resolve();
+
+  it("is created without waiting for the programs", () => {
+    const { compositor, compile } = setup();
+    expect(compositor).not.toBeNull();
+    expect(compositor.isAvailable()).toBe(true);
+    expect(compositor.isReady()).toBe(false);
+    expect(compile.statusQueries).toBe(0);
+    compositor.destroy();
+  });
+
+  it("accepts updates while building and draws nothing yet", async () => {
+    const { compositor, calls, compile } = setup();
+    const target = createStub2dCanvas();
+    const onFallback = vi.fn();
+    const instance = compositor.register({ canvas: target.canvas, onFallback });
+
+    // True: the caller must not switch to its CPU path.
+    expect(instance.update(makeDrawInput())).toBe(true);
+    await microtask();
+    await microtask();
+    expect(count(calls, "drawArrays")).toBe(0);
+    expect(target.drawImageCalls.length).toBe(0);
+    expect(compile.statusQueries).toBe(0);
+    expect(onFallback).not.toHaveBeenCalled();
+
+    // Not on later tasks either, for as long as the build takes.
+    vi.advanceTimersByTime(500);
+    expect(target.drawImageCalls.length).toBe(0);
+    expect(compile.statusQueries).toBe(0);
+    compositor.destroy();
+  });
+
+  it("leaves the visible canvas exactly as it was until the programs are done", async () => {
+    const { compositor } = setup();
+    const target = createStub2dCanvas();
+    const before = [target.canvas.width, target.canvas.height];
+    compositor.register({ canvas: target.canvas }).update(makeDrawInput());
+    await microtask();
+    vi.advanceTimersByTime(100);
+    expect([target.canvas.width, target.canvas.height]).toEqual(before);
+    expect(target.clearRect).not.toHaveBeenCalled();
+    compositor.destroy();
+  });
+
+  it("draws everything that was queued, in one flush, as soon as the programs are done", async () => {
+    const { compositor, finishBuild } = setup();
+    const targets = [createStub2dCanvas(), createStub2dCanvas(), createStub2dCanvas()];
+    const instances = targets.map((target) => compositor.register({ canvas: target.canvas }));
+    instances.forEach((instance) => instance.update(makeDrawInput()));
+    await microtask();
+
+    finishBuild();
+    expect(compositor.isReady()).toBe(true);
+    for (const target of targets) expect(target.drawImageCalls.length).toBe(1);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 1, instances: 3 });
+    compositor.destroy();
+  });
+
+  it("draws each instance once, with the last input it was given while building", async () => {
+    const { compositor, finishBuild } = setup();
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    instance.update(makeSizedInput(40, 20));
+    await microtask();
+    vi.advanceTimersByTime(8);
+    instance.update(makeSizedInput(60, 30));
+    await microtask();
+    instance.update(makeSizedInput(80, 44));
+
+    finishBuild();
+    expect(target.drawImageCalls.length).toBe(1);
+    expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 80, 44]);
+    compositor.destroy();
+  });
+
+  it("goes back to drawing in the update's own microtask once ready", async () => {
+    const { compositor, finishBuild } = setup();
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    finishBuild();
+    instance.update(makeDrawInput());
+    expect(target.drawImageCalls.length).toBe(0);
+    await microtask();
+    expect(target.drawImageCalls.length).toBe(1);
+    // The poll is over: no timer is left running.
+    expect(vi.getTimerCount()).toBe(0);
+    compositor.destroy();
+  });
+
+  it("does not draw an instance destroyed while building", async () => {
+    const { compositor, calls, finishBuild } = setup();
+    const kept = createStub2dCanvas();
+    const gone = createStub2dCanvas();
+    compositor.register({ canvas: kept.canvas }).update(makeDrawInput());
+    const doomed = compositor.register({ canvas: gone.canvas });
+    doomed.update(makeDrawInput());
+    doomed.destroy();
+    await microtask();
+    finishBuild();
+    expect(kept.drawImageCalls.length).toBe(1);
+    expect(gone.drawImageCalls.length).toBe(0);
+    expect(count(calls, "drawArrays")).toBeGreaterThan(0);
+    compositor.destroy();
+  });
+
+  it("an instance registered while building can be invalidated like any other", async () => {
+    const { compositor, finishBuild } = setup();
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    expect(instance.invalidate()).toBe(false);
+    instance.update(makeDrawInput());
+    expect(instance.invalidate()).toBe(true);
+    finishBuild();
+    expect(target.drawImageCalls.length).toBe(1);
+    compositor.destroy();
+  });
+
+  it("still rejects an input it could never draw while building", () => {
+    const { compositor } = setup();
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    expect(instance.update(makeSizedInput(5000, 20))).toBe(false);
+    compositor.destroy();
+  });
+
+  describe("flush()", () => {
+    it("waits for the programs and draws now", () => {
+      const { compositor, compile } = setup();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(makeDrawInput());
+      compositor.flush();
+      expect(target.drawImageCalls.length).toBe(1);
+      expect(compositor.isReady()).toBe(true);
+      // The wait: one status read per program.
+      expect(compile.statusQueries).toBe(3);
+      // The poll is over, and nothing is drawn a second time.
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(100);
+      expect(target.drawImageCalls.length).toBe(1);
+      compositor.destroy();
+    });
+
+    it("with nothing queued does not wait for anything", () => {
+      const { compositor, compile } = setup();
+      compositor.flush();
+      expect(compile.statusQueries).toBe(0);
+      expect(compositor.isReady()).toBe(false);
+      compositor.destroy();
+    });
+
+    it("that finds the programs failed sends every instance to its fallback", () => {
+      const { compositor, compile, calls } = setup();
+      compile.linkOk = false;
+      const onFallback = vi.fn();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas, onFallback }).update(makeDrawInput());
+      compositor.flush();
+      expect(onFallback).toHaveBeenCalledTimes(1);
+      expect(target.drawImageCalls.length).toBe(0);
+      expect(count(calls, "drawArrays")).toBe(0);
+      expect(compositor.isAvailable()).toBe(false);
+      compositor.destroy();
+    });
+  });
+
+  describe("isReady() and whenReady()", () => {
+    it("whenReady() resolves true when the programs are done, not before", async () => {
+      const { compositor, finishBuild } = setup();
+      let answer: boolean | null = null;
+      void compositor.whenReady().then((ready) => {
+        answer = ready;
+      });
+      await microtask();
+      vi.advanceTimersByTime(50);
+      await microtask();
+      expect(answer).toBeNull();
+      finishBuild();
+      await microtask();
+      expect(answer).toBe(true);
+      compositor.destroy();
+    });
+
+    it("everything queued is already drawn when whenReady() resolves", async () => {
+      const { compositor, finishBuild } = setup();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(makeDrawInput());
+      let drawnWhenResolved = -1;
+      void compositor.whenReady().then(() => {
+        drawnWhenResolved = target.drawImageCalls.length;
+      });
+      finishBuild();
+      await microtask();
+      expect(drawnWhenResolved).toBe(1);
+      compositor.destroy();
+    });
+
+    it("answers every waiter, and at once when already ready", async () => {
+      const { compositor, finishBuild } = setup();
+      const early = [compositor.whenReady(), compositor.whenReady()];
+      finishBuild();
+      expect(await Promise.all(early)).toEqual([true, true]);
+      expect(await compositor.whenReady()).toBe(true);
+      compositor.destroy();
+    });
+
+    it("resolves true when a flush() did the waiting", async () => {
+      const { compositor } = setup();
+      const ready = compositor.whenReady();
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(makeDrawInput());
+      compositor.flush();
+      expect(await ready).toBe(true);
+      compositor.destroy();
+    });
+
+    it("resolves false when the programs fail", async () => {
+      const { compositor, compile } = setup();
+      const ready = compositor.whenReady();
+      compile.linkOk = false;
+      compile.complete = true;
+      vi.advanceTimersByTime(0);
+      expect(await ready).toBe(false);
+      expect(await compositor.whenReady()).toBe(false);
+      expect(compositor.isReady()).toBe(false);
+      compositor.destroy();
+    });
+
+    it("resolves false when the compositor is destroyed first", async () => {
+      const { compositor } = setup();
+      const ready = compositor.whenReady();
+      compositor.destroy();
+      expect(await ready).toBe(false);
+      expect(await compositor.whenReady()).toBe(false);
+      expect(compositor.isReady()).toBe(false);
+    });
+
+    it("resolves false when the context is lost first, rather than wait for a restore", async () => {
+      const { compositor, glCanvas } = setup();
+      const ready = compositor.whenReady();
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      expect(await ready).toBe(false);
+      // Still lost and nothing building: answers at once.
+      expect(await compositor.whenReady()).toBe(false);
+      expect(compositor.isReady()).toBe(false);
+      compositor.destroy();
+    });
+
+    it("is ready on return where the browser cannot report progress", async () => {
+      const { gl, compile } = createStubGl();
+      const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+      expect(compositor.isReady()).toBe(true);
+      expect(await compositor.whenReady()).toBe(true);
+      // One status read per program, not one per shader as well.
+      expect(compile.statusQueries).toBe(3);
+      compositor.destroy();
+    });
+  });
+
+  describe("programs that fail to build", () => {
+    it("send every instance to its fallback and make the compositor unavailable", async () => {
+      const { compositor, compile, calls } = setup();
+      const fallbacks = [vi.fn(), vi.fn()];
+      const targets = [createStub2dCanvas(), createStub2dCanvas()];
+      const instances = targets.map((target, i) =>
+        compositor.register({ canvas: target.canvas, onFallback: fallbacks[i] }),
+      );
+      instances.forEach((instance) => instance.update(makeDrawInput()));
+      await microtask();
+
+      compile.linkOk = false;
+      compile.complete = true;
+      vi.advanceTimersByTime(4);
+      for (const fallback of fallbacks) expect(fallback).toHaveBeenCalledTimes(1);
+      for (const target of targets) expect(target.drawImageCalls.length).toBe(0);
+      expect(compositor.isAvailable()).toBe(false);
+      expect(instances[0].update(makeDrawInput())).toBe(false);
+      // Released, not leaked; and the poll is over.
+      expect(count(calls, "deleteProgram")).toBe(3);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("an instance registered after the failure is sent to its fallback at once", () => {
+      const { compositor, compile } = setup();
+      compile.linkOk = false;
+      compile.complete = true;
+      vi.advanceTimersByTime(0);
+      const onFallback = vi.fn();
+      compositor.register({ canvas: createStub2dCanvas().canvas, onFallback });
+      expect(onFallback).toHaveBeenCalledTimes(1);
+      compositor.destroy();
+    });
+
+    it("the shared compositor then stays null, so nodes use the CPU path", () => {
+      vi.useFakeTimers();
+      const { gl, compile } = createStubGl({ parallelCompile: true });
+      vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function getContextMock(
+        this: HTMLCanvasElement,
+        type: string,
+      ) {
+        return type === "webgl2" ? (gl as never) : null;
+      });
+      expect(getSharedGlassCompositor()).not.toBeNull();
+      compile.linkOk = false;
+      compile.complete = true;
+      vi.advanceTimersByTime(0);
+      expect(getSharedGlassCompositor()).toBeNull();
+    });
+
+    it("where the browser cannot report progress, creation returns null as before", () => {
+      const { gl, compile, calls } = createStubGl();
+      compile.linkOk = false;
+      expect(createGlassCompositor({ canvas: createStubGlCanvas(gl) })).toBeNull();
+      expect(count(calls, "deleteProgram")).toBe(3);
+    });
+  });
+
+  describe("context loss", () => {
+    it("lost while building: the build is abandoned and nobody is sent to a fallback", async () => {
+      const { compositor, glCanvas, compile, calls } = setup();
+      const onFallback = vi.fn();
+      const target = createStub2dCanvas();
+      const instance = compositor.register({ canvas: target.canvas, onFallback });
+      instance.update(makeDrawInput());
+      await microtask();
+
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      expect(vi.getTimerCount()).toBe(0);
+      compile.complete = true;
+      vi.advanceTimersByTime(100);
+      expect(count(calls, "drawArrays")).toBe(0);
+      expect(target.drawImageCalls.length).toBe(0);
+      expect(onFallback).not.toHaveBeenCalled();
+      expect(compositor.isAvailable()).toBe(true);
+      expect(compositor.isReady()).toBe(false);
+      compositor.destroy();
+    });
+
+    it("a context that reads as lost before its event arrives is not mistaken for a finished build", async () => {
+      const { compositor, compile, setContextLost } = setup();
+      const onFallback = vi.fn();
+      compositor.register({ canvas: createStub2dCanvas().canvas, onFallback }).update(makeDrawInput());
+      await microtask();
+      compile.complete = true;
+      setContextLost(true);
+      vi.advanceTimersByTime(40);
+      expect(onFallback).not.toHaveBeenCalled();
+      expect(compositor.isAvailable()).toBe(true);
+      expect(compositor.isReady()).toBe(false);
+      compositor.destroy();
+    });
+
+    it("restored: builds again in the background, then redraws every instance from its last input", async () => {
+      const { compositor, glCanvas, compile, finishBuild } = setup();
+      const targets = [createStub2dCanvas(), createStub2dCanvas()];
+      const instances = targets.map((target) => compositor.register({ canvas: target.canvas }));
+      finishBuild();
+      instances.forEach((instance) => instance.update(makeDrawInput()));
+      await microtask();
+      for (const target of targets) expect(target.drawImageCalls.length).toBe(1);
+
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      compile.complete = false;
+      const queries = compile.statusQueries;
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      // Rebuilding: nothing waited for, nothing drawn, pixels kept.
+      expect(compile.statusQueries).toBe(queries);
+      expect(compositor.isReady()).toBe(false);
+      for (const target of targets) expect(target.drawImageCalls.length).toBe(1);
+
+      finishBuild();
+      expect(compositor.isReady()).toBe(true);
+      for (const target of targets) expect(target.drawImageCalls.length).toBe(2);
+      compositor.destroy();
+    });
+
+    it("an update during the rebuild is queued, not refused", async () => {
+      const { compositor, glCanvas, compile, finishBuild } = setup();
+      const target = createStub2dCanvas();
+      const instance = compositor.register({ canvas: target.canvas });
+      finishBuild();
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      expect(instance.update(makeDrawInput())).toBe(false);
+      compile.complete = false;
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(instance.update(makeSizedInput(50, 30))).toBe(true);
+      finishBuild();
+      expect(target.drawImageCalls.length).toBe(1);
+      expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 50, 30]);
+      compositor.destroy();
+    });
+
+    it("whenReady() asked during the rebuild resolves when it is done", async () => {
+      const { compositor, glCanvas, compile, finishBuild } = setup();
+      finishBuild();
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      compile.complete = false;
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      const ready = compositor.whenReady();
+      finishBuild();
+      expect(await ready).toBe(true);
+      compositor.destroy();
+    });
+
+    it("a rebuild that fails sends every instance to its fallback", () => {
+      const { compositor, glCanvas, compile, finishBuild } = setup();
+      const onFallback = vi.fn();
+      compositor.register({ canvas: createStub2dCanvas().canvas, onFallback });
+      finishBuild();
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      compile.complete = false;
+      compile.linkOk = false;
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(onFallback).not.toHaveBeenCalled();
+      finishBuild();
+      expect(onFallback).toHaveBeenCalledTimes(1);
+      expect(compositor.isAvailable()).toBe(false);
+      compositor.destroy();
+    });
+
+    it("a second loss during the rebuild abandons that build too", () => {
+      const { compositor, glCanvas, compile, calls, finishBuild } = setup();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(makeDrawInput());
+      finishBuild();
+      const drawn = target.drawImageCalls.length;
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      compile.complete = false;
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      const draws = count(calls, "drawArrays");
+      compile.complete = true;
+      vi.advanceTimersByTime(100);
+      expect(count(calls, "drawArrays")).toBe(draws);
+      expect(target.drawImageCalls.length).toBe(drawn);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+  });
+
+  describe("destroy()", () => {
+    it("while building releases the programs and stops the poll", async () => {
+      const { compositor, compile, calls } = setup();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(makeDrawInput());
+      await microtask();
+      compositor.destroy();
+      expect(count(calls, "deleteProgram")).toBe(3);
+      expect(count(calls, "deleteShader")).toBe(4);
+      expect(vi.getTimerCount()).toBe(0);
+      compile.complete = true;
+      vi.advanceTimersByTime(100);
+      expect(target.drawImageCalls.length).toBe(0);
+      expect(count(calls, "drawArrays")).toBe(0);
+    });
+
+    it("after a background build releases what a blocking one would", () => {
+      const { compositor, calls, finishBuild } = setup();
+      finishBuild();
+      compositor.destroy();
+      expect(count(calls, "deleteProgram")).toBe(3);
+      expect(count(calls, "deleteBuffer")).toBe(1);
+      expect(count(calls, "deleteVertexArray")).toBe(1);
+      expect(count(calls, "loseContext")).toBe(1);
+    });
+  });
+
+  it("reports the build in the perf snapshot", () => {
+    const { compositor, finishBuild } = setup();
+    expect(getGlassPerfSnapshot().programs.builds).toBe(0);
+    vi.advanceTimersByTime(40);
+    finishBuild();
+    const { programs } = getGlassPerfSnapshot();
+    expect(programs.builds).toBe(1);
+    expect(programs.parallel).toBe(true);
+    // The time the programs took in the background is not main-thread time.
+    expect(programs.readyMs).toBeGreaterThanOrEqual(40);
+    expect(programs.blockedMs).toBeLessThan(40);
+    compositor.destroy();
   });
 });

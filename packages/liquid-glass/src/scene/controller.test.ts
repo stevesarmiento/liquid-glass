@@ -4,6 +4,7 @@ import { normalizeLensParams } from "../engine/defaults";
 import { MERGED_ALPHA_DISTANCE_RANGE } from "../engine/merged";
 import { createTsLiquidGlassEngine } from "../engine/ts-engine";
 import { createLiquidGlassController } from "./controller";
+import { createStubGl } from "../render/webgl/test-stub-gl";
 
 let rafCallbacks: FrameRequestCallback[] = [];
 
@@ -65,6 +66,7 @@ describe("LiquidGlassController", () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     document.body.innerHTML = "";
@@ -725,6 +727,117 @@ describe("LiquidGlassController", () => {
       expect(uniforms).toContain("uniform4f:u_glassLensRect[0]=100,100,30,30");
       expect(uniforms).toContain("uniform4f:u_glassLensRect[1]=160,100,30,30");
       controller.destroy();
+    });
+
+    describe("while the WebGL shader programs are still building", () => {
+      function setup() {
+        // The poll for the programs runs on timers; frames stay hand-driven.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const stub = createStubGl({ parallelCompile: true });
+        // Enough of a 2D context for the CPU renderer to draw into, for the
+        // case where the controller falls back to it.
+        const pixels = (width: number, height: number) => ({
+          width,
+          height,
+          data: new Uint8ClampedArray(Math.max(1, width * height * 4)),
+        });
+        const twoD = {
+          clearRect: vi.fn(),
+          putImageData: vi.fn(),
+          drawImage: vi.fn(),
+          getImageData: (_x: number, _y: number, width: number, height: number) => pixels(width, height),
+          createImageData: (width: number, height: number) => pixels(width, height),
+        };
+        vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+          (type: string) => (type === "webgl2" ? stub.gl : twoD) as never,
+        );
+        class FakeImage {
+          decoding = "";
+          src = "";
+          currentSrc = "";
+          complete = true;
+          naturalWidth = 64;
+          naturalHeight = 48;
+          onload: (() => void) | null = null;
+        }
+        vi.stubGlobal("Image", FakeImage);
+        const { container, source, target } = createMergedFixture();
+        const controller = createLiquidGlassController({
+          container,
+          source,
+          target,
+          mode: "target",
+          engine: createTsLiquidGlassEngine(),
+          renderer: "auto",
+          sourceImageUrl: "/image.jpg",
+          lens: { mapSize: 32 },
+          lenses: MERGED_LENSES,
+        });
+        // The first apply kicks off the image "load"; re-apply to render.
+        controller.update({});
+        flushFrame();
+        const draws = () => stub.calls.filter((name) => name === "drawArrays").length;
+        return { ...stub, twoD, controller, draws };
+      }
+
+      it("holds the draw rather than wait for them, and does not switch to the CPU canvas", () => {
+        const { controller, compile, twoD, draws } = setup();
+        expect(controller.stats.activeRenderer).toBe("webgl");
+        expect(draws()).toBe(0);
+        // Nothing was asked that would wait for the compiler.
+        expect(compile.statusQueries).toBe(0);
+        expect(twoD.putImageData).not.toHaveBeenCalled();
+
+        // Later applies hold too, for as long as the build takes.
+        vi.advanceTimersByTime(200);
+        controller.update({});
+        flushFrame();
+        expect(draws()).toBe(0);
+        expect(compile.statusQueries).toBe(0);
+        controller.destroy();
+      });
+
+      it("draws on the next frame once they are done, without being asked to", () => {
+        const { controller, compile, twoD, draws } = setup();
+        compile.complete = true;
+        vi.advanceTimersByTime(4);
+        // onReady scheduled an apply by itself.
+        flushFrame();
+        expect(draws()).toBeGreaterThanOrEqual(2);
+        expect(controller.stats.activeRenderer).toBe("webgl");
+        expect(twoD.putImageData).not.toHaveBeenCalled();
+
+        // And it is one draw: an unchanged apply after it is skipped as usual.
+        const drawn = draws();
+        controller.update({});
+        flushFrame();
+        expect(draws()).toBe(drawn);
+        controller.destroy();
+      });
+
+      it("falls back to the CPU canvas when they turn out not to build", () => {
+        const { controller, compile, twoD, draws } = setup();
+        compile.linkOk = false;
+        compile.complete = true;
+        vi.advanceTimersByTime(4);
+        flushFrame();
+        expect(draws()).toBe(0);
+        expect(controller.stats.activeRenderer).toBe("canvas");
+        // The CPU renderer drew the lens instead.
+        expect(twoD.putImageData).toHaveBeenCalled();
+        controller.destroy();
+      });
+
+      it("destroy() while they build stops waiting for them", () => {
+        const { controller, compile, draws, calls } = setup();
+        controller.destroy();
+        expect(vi.getTimerCount()).toBe(0);
+        expect(calls.filter((name) => name === "deleteProgram").length).toBe(3);
+        compile.complete = true;
+        vi.advanceTimersByTime(100);
+        flushFrame();
+        expect(draws()).toBe(0);
+      });
     });
 
     it("passes no chrome to the renderer when no tint is set", () => {

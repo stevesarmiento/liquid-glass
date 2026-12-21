@@ -133,6 +133,11 @@ export {
   type LiquidGlassRenderer,
 } from "./scene/controller";
 export {
+  preloadLiquidGlass,
+  type PreloadLiquidGlassOptions,
+  type PreloadLiquidGlassResult,
+} from "./scene/preload";
+export {
   createWebglGlassRenderer,
   type WebglGlassChrome,
   type WebglGlassDrawInput,

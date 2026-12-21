@@ -52,6 +52,13 @@ const gpuTotals: { ms: number; samples: number; supported: boolean | null } = {
   supported: null,
 };
 
+const programTotals: { builds: number; parallel: boolean | null; blockedMs: number; readyMs: number } = {
+  builds: 0,
+  parallel: null,
+  blockedMs: 0,
+  readyMs: 0,
+};
+
 /** High-resolution clock for stage timing (0 where `performance` is missing). */
 export function glassNow(): number {
   return typeof performance !== "undefined" ? performance.now() : 0;
@@ -62,6 +69,18 @@ export function addGlassStageTime(stage: GlassStage, ms: number): void {
   const total = stageTotals[stage];
   total.ms += ms > 0 ? ms : 0;
   total.count += 1;
+}
+
+/**
+ * One set of shader programs built: whether the browser could report
+ * completion without waiting, the main-thread time the build took, and the
+ * time from its start until the programs were usable.
+ */
+export function noteGlassProgramBuild(parallel: boolean, blockedMs: number, readyMs: number): void {
+  programTotals.builds += 1;
+  programTotals.parallel = parallel;
+  programTotals.blockedMs += blockedMs > 0 ? blockedMs : 0;
+  programTotals.readyMs += readyMs > 0 ? readyMs : 0;
 }
 
 /** One compositor flush that drew `instances` glass instances. */
@@ -157,6 +176,14 @@ export interface GlassPerfSnapshot {
    */
   gpu: { ms: number; samples: number; supported: boolean | null };
   webglContexts: { created: number; destroyed: number; active: number; lost: number };
+  /**
+   * Shader program builds (one per GL context, and one per context restore).
+   * `blockedMs` is the main-thread time they took in total; `readyMs` the
+   * time from each build's start until its programs were usable, in total.
+   * `parallel` says whether the last one could wait without blocking
+   * (`KHR_parallel_shader_compile`); null until one was built.
+   */
+  programs: { builds: number; parallel: boolean | null; blockedMs: number; readyMs: number };
   /** Current adaptive quality level (0 full … 3 surface-only). */
   qualityLevel: number;
 }
@@ -196,6 +223,7 @@ export function getGlassPerfSnapshot(): GlassPerfSnapshot {
       active: counters.webglContextsCreated - counters.webglContextsDestroyed,
       lost: counters.webglContextsLost,
     },
+    programs: { ...programTotals },
     qualityLevel: getGlassQualityLevel(),
   };
 }
@@ -218,7 +246,11 @@ export function resetGlassPerfCounters(): void {
   compositorTotals.instances = 0;
   gpuTotals.ms = 0;
   gpuTotals.samples = 0;
-  // `gpu.supported` is a capability, not a counter: it survives resets.
+  programTotals.builds = 0;
+  programTotals.blockedMs = 0;
+  programTotals.readyMs = 0;
+  // `gpu.supported` and `programs.parallel` are capabilities, not counters:
+  // they survive resets.
   // Context counters are a live gauge; resetting them would corrupt `active`.
 }
 

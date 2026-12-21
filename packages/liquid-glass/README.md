@@ -366,9 +366,46 @@ WebGL capabilities and limitations:
   `blur-quality.browser.test.ts` checks in Chrome, Safari and Firefox.
 
 For direct use, `createWebglGlassRenderer(canvas, options)` returns a
-renderer (or `null`) with `render`, `clear`, `isContextLost`, and `destroy`;
-`renderLocalGlassWebgl` is the component-local twin of
+renderer (or `null`) with `render`, `clear`, `isContextLost`, `isReady`, and
+`destroy`; `renderLocalGlassWebgl` is the component-local twin of
 `renderLocalGlassCanvas`.
+
+### Startup and preloading
+
+WebGL glass needs three shader programs. Chrome and Safari build them in the
+background (`KHR_parallel_shader_compile`), so mounting the first glass
+component does not stall the page while the compiler runs. Until they are
+done, a component shows its surface (tint, border, highlight) without
+refraction, and draws as soon as they are; if they fail to build it switches
+to the CPU canvas. Firefox has no way to report progress, so there the
+programs are built on the spot, as before.
+
+To have glass draw on its very first frame, start that work early:
+
+```ts
+import { preloadLiquidGlass } from "liquid-glass";
+
+// App start, route prefetch, or hover on a link to a page with glass.
+void preloadLiquidGlass();
+```
+
+It creates the page's shared WebGL context, builds its programs, and loads
+the WASM engine when asked to (`{ engineMode: "wasm" }`). Pass
+`{ webgl: false }` on pages whose glass only refracts live DOM. It resolves
+with `{ engine, webgl }`, never rejects, and is safe to call repeatedly and
+during server rendering.
+
+When driving the pieces yourself:
+
+- `getSharedGlassCompositor()` has `isReady()` and `whenReady()`. Instances
+  updated before it is ready are queued and drawn when it is; `flush()` waits
+  for the programs instead.
+- `createWebglGlassRenderer` takes `onReady`, called once if the renderer was
+  created before its programs were done. A `render()` before then waits for
+  them, so draw from `onReady` to keep the main thread free.
+- `getGlassPerfSnapshot().programs` reports the builds: how many, whether
+  they ran in the background, the main-thread time they took, and the time
+  until they were usable.
 
 ## Accessibility
 

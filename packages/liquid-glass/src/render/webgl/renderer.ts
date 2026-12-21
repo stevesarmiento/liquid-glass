@@ -25,6 +25,7 @@ import {
   type BlurStage,
   type BlurredScene,
 } from "./blur";
+import { beginProgramBuild, pollUntil } from "./programs";
 import { GLASS_FRAGMENT_SHADER_SOURCE, GLASS_VERTEX_SHADER_SOURCE } from "./shaders";
 
 /**
@@ -39,6 +40,9 @@ import { GLASS_FRAGMENT_SHADER_SOURCE, GLASS_VERTEX_SHADER_SOURCE } from "./shad
  *   `boxMatchedSigma`, which looks slightly smoother)
  * - the blurred scene is cached keyed by `sceneKey` + size + blur, like the
  *   CPU path caches blurred pixels (the blur stage itself lives in blur.ts)
+ * - the shader programs build without stalling the main thread where the
+ *   browser allows it (see programs.ts); until they are done the renderer
+ *   is not ready (`isReady()`), and a `render()` waits for them
  *
  * The module makes no DOM assumptions beyond the canvas it is given, so it is
  * SSR-safe to import (no GL or window access at module scope).
@@ -55,15 +59,32 @@ export type {
 export interface WebglGlassRendererOptions {
   /** Overrides window.devicePixelRatio (clamped to [1, 3]). */
   pixelRatio?: number;
-  /** Called when the GL context is lost; callers should fall back to CPU. */
+  /**
+   * Called when the GL context is lost, or when the shader programs turn
+   * out not to build (`isContextLost()` then stays true); callers should
+   * fall back to CPU.
+   */
   onContextLost?: () => void;
   /** Called when the GL context is restored and resources were rebuilt. */
   onContextRestored?: () => void;
+  /**
+   * Called once when a renderer that was created not yet ready (see
+   * `isReady`) becomes ready. Not called when the renderer was ready from
+   * the start, nor when a `render()` waited for it.
+   */
+  onReady?: () => void;
 }
 
 export interface WebglGlassRenderer {
   readonly canvas: HTMLCanvasElement;
   isContextLost(): boolean;
+  /**
+   * False while the shader programs are still building (Chrome and Safari
+   * build them in the background) and while the context is lost. A
+   * `render()` before then waits for the programs, which stalls the main
+   * thread for as long as they take; to avoid that, draw from `onReady`.
+   */
+  isReady(): boolean;
   render(input: WebglGlassDrawInput): void;
   clear(): void;
   destroy(): void;
@@ -172,8 +193,58 @@ export function createWebglGlassRenderer(
 
   let destroyed = false;
   let contextLost = false;
+  /** The shader programs did not build: this renderer will never draw. */
+  let failed = false;
   let resources: GlResources | null = null;
+  /** A build still in progress, and what to do once it is usable. */
+  let pending: { build: PendingResources; whenBuilt: () => void } | null = null;
+  let stopPolling: (() => void) | null = null;
   const loseContextExt = safeGetLoseContextExtension(gl);
+
+  /**
+   * Starts building the GL resources. Where the browser can report progress
+   * the build goes on in the background and `whenBuilt` runs once it is
+   * usable; elsewhere it is done (and `whenBuilt` has run) on return. Throws
+   * when the build cannot start, or fails on the spot.
+   */
+  const beginBuild = (whenBuilt: () => void): void => {
+    const build = beginResources(gl);
+    if (!build.parallel) {
+      resources = build.finish();
+      whenBuilt();
+      return;
+    }
+    pending = { build, whenBuilt };
+    stopPolling = pollUntil(() => {
+      if (!build.isComplete()) return false;
+      if (settle()) whenBuilt();
+      return true;
+    });
+  };
+
+  /** Turns a build in progress into resources, waiting for it if it must. False when there are none to use. */
+  const settle = (): boolean => {
+    if (!pending) return resources !== null;
+    const { build } = pending;
+    pending = null;
+    stopPolling?.();
+    stopPolling = null;
+    try {
+      resources = build.finish();
+      return true;
+    } catch {
+      resources = null;
+      failed = true;
+      options.onContextLost?.();
+      return false;
+    }
+  };
+
+  const dropBuild = (): void => {
+    stopPolling?.();
+    stopPolling = null;
+    pending = null;
+  };
 
   const onContextLost = (event: Event): void => {
     glassWebglContextLost();
@@ -181,25 +252,33 @@ export function createWebglGlassRenderer(
     contextLost = true;
     // All GL objects are invalid after a loss; drop them so a restore rebuilds.
     resources = null;
+    dropBuild();
     options.onContextLost?.();
   };
   const onContextRestored = (): void => {
-    if (destroyed) return;
+    if (destroyed || failed) return;
+    dropBuild();
     try {
-      resources = createResources(gl);
-      contextLost = false;
+      beginBuild(() => {
+        contextLost = false;
+        options.onContextRestored?.();
+      });
     } catch {
       contextLost = true;
       resources = null;
     }
-    if (!contextLost) options.onContextRestored?.();
   };
 
   canvas.addEventListener("webglcontextlost", onContextLost, false);
   canvas.addEventListener("webglcontextrestored", onContextRestored, false);
 
+  let created = false;
   try {
-    resources = createResources(gl);
+    beginBuild(() => {
+      // Ready on return from the factory needs no callback.
+      if (created) options.onReady?.();
+    });
+    created = true;
   } catch {
     canvas.removeEventListener("webglcontextlost", onContextLost, false);
     canvas.removeEventListener("webglcontextrestored", onContextRestored, false);
@@ -211,14 +290,19 @@ export function createWebglGlassRenderer(
   return {
     canvas,
     isContextLost() {
-      return contextLost || destroyed;
+      return contextLost || destroyed || failed;
+    },
+    isReady() {
+      return resources !== null && !destroyed && !contextLost;
     },
     render(input) {
-      if (destroyed || contextLost || !resources) return;
+      if (destroyed || contextLost || failed) return;
       if (typeof gl.isContextLost === "function" && gl.isContextLost()) {
         contextLost = true;
         return;
       }
+      // Asked to draw before the programs are done: wait for them here.
+      if (!settle() || !resources) return;
       const r = resources;
       const pixelRatio = clampPixelRatio(input.pixelRatio ?? options.pixelRatio ?? defaultPixelRatio());
       const sceneW = Math.max(1, Math.round(input.sceneWidth * pixelRatio));
@@ -272,6 +356,8 @@ export function createWebglGlassRenderer(
       glassWebglContextDestroyed();
       canvas.removeEventListener("webglcontextlost", onContextLost, false);
       canvas.removeEventListener("webglcontextrestored", onContextRestored, false);
+      pending?.build.cancel();
+      dropBuild();
       if (resources) {
         deleteResources(gl, resources);
         resources = null;
@@ -325,24 +411,61 @@ export function safeGetLoseContextExtension(gl: WebGL2RenderingContext): { loseC
   }
 }
 
-/** @internal Shared with the glass compositor. */
-export function createResources(gl: WebGL2RenderingContext): GlResources {
-  // Each program is released again if a later one fails to build.
-  const programs: WebGLProgram[] = [];
-  const build = (fragmentSource: string): WebGLProgram => {
-    try {
-      const program = createProgram(gl, GLASS_VERTEX_SHADER_SOURCE, fragmentSource);
-      programs.push(program);
-      return program;
-    } catch (error) {
-      for (const built of programs) gl.deleteProgram(built);
-      throw error;
-    }
-  };
-  const downsampleProgram = build(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE);
-  const blurProgram = build(BLUR_FRAGMENT_SHADER_SOURCE);
-  const glassProgram = build(GLASS_FRAGMENT_SHADER_SOURCE);
+/** @internal GL resources whose shader programs may still be building. */
+export interface PendingResources {
+  /** Whether the browser can say when the programs are done without waiting for them. */
+  readonly parallel: boolean;
+  /** True once `finish()` would not wait (or the browser cannot tell). Never waits. */
+  isComplete(): boolean;
+  /** The resources. Waits for programs still building; throws if one failed. */
+  finish(): GlResources;
+  /** Releases what the build created. */
+  cancel(): void;
+}
 
+/**
+ * @internal Shared with the glass compositor. Starts compiling the three
+ * shader programs and returns at once; nothing else is created until
+ * `finish()`. Throws when the context cannot even create the shaders.
+ */
+export function beginResources(gl: WebGL2RenderingContext): PendingResources {
+  const build = beginProgramBuild(gl, GLASS_VERTEX_SHADER_SOURCE, [
+    DOWNSAMPLE_FRAGMENT_SHADER_SOURCE,
+    BLUR_FRAGMENT_SHADER_SOURCE,
+    GLASS_FRAGMENT_SHADER_SOURCE,
+  ]);
+  return {
+    parallel: build.parallel,
+    isComplete: () => build.isComplete(),
+    finish() {
+      const [downsampleProgram, blurProgram, glassProgram] = build.finish();
+      try {
+        return assembleResources(gl, downsampleProgram, blurProgram, glassProgram);
+      } catch (error) {
+        // Nothing else would ever release the programs.
+        try {
+          for (const program of [downsampleProgram, blurProgram, glassProgram]) gl.deleteProgram(program);
+        } catch {
+          // Lost context — nothing to release.
+        }
+        throw error;
+      }
+    },
+    cancel: () => build.cancel(),
+  };
+}
+
+/** @internal Shared with the glass compositor. Builds the resources, waiting for the shader programs. */
+export function createResources(gl: WebGL2RenderingContext): GlResources {
+  return beginResources(gl).finish();
+}
+
+function assembleResources(
+  gl: WebGL2RenderingContext,
+  downsampleProgram: WebGLProgram,
+  blurProgram: WebGLProgram,
+  glassProgram: WebGLProgram,
+): GlResources {
   const quadBuffer = requireResource(gl.createBuffer(), "buffer");
   gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
@@ -420,55 +543,6 @@ export function deleteResources(gl: WebGL2RenderingContext, r: GlResources): voi
   } catch {
     // Deleting on a lost context is a no-op; ignore.
   }
-}
-
-function createProgram(gl: WebGL2RenderingContext, vertexSource: string, fragmentSource: string): WebGLProgram {
-  const vertex = compileShader(gl, gl.VERTEX_SHADER, vertexSource);
-  let fragment: WebGLShader;
-  try {
-    fragment = compileShader(gl, gl.FRAGMENT_SHADER, fragmentSource);
-  } catch (error) {
-    gl.deleteShader(vertex);
-    throw error;
-  }
-  const program = gl.createProgram();
-  if (!program) {
-    gl.deleteShader(vertex);
-    gl.deleteShader(fragment);
-    throw new Error("createProgram failed");
-  }
-  gl.attachShader(program, vertex);
-  gl.attachShader(program, fragment);
-  gl.linkProgram(program);
-  gl.deleteShader(vertex);
-  gl.deleteShader(fragment);
-  if (
-    typeof gl.getProgramParameter === "function" &&
-    !gl.getProgramParameter(program, gl.LINK_STATUS) &&
-    !(typeof gl.isContextLost === "function" && gl.isContextLost())
-  ) {
-    const log = gl.getProgramInfoLog?.(program) ?? "";
-    gl.deleteProgram(program);
-    throw new Error(`Program link failed: ${log}`);
-  }
-  return program;
-}
-
-function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader {
-  const shader = gl.createShader(type);
-  if (!shader) throw new Error("createShader failed");
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (
-    typeof gl.getShaderParameter === "function" &&
-    !gl.getShaderParameter(shader, gl.COMPILE_STATUS) &&
-    !(typeof gl.isContextLost === "function" && gl.isContextLost())
-  ) {
-    const log = gl.getShaderInfoLog?.(shader) ?? "";
-    gl.deleteShader(shader);
-    throw new Error(`Shader compile failed: ${log}`);
-  }
-  return shader;
 }
 
 function requireResource<T>(resource: T | null, label: string): T {

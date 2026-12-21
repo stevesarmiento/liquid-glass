@@ -6,7 +6,7 @@ import { clearDisplacementMapCache, getDisplacementMapCacheStats } from "../engi
 import { resetSharedGlassCompositorForTests } from "../render/compositor";
 import { clearMapUrlCache } from "../render/svg/map-url-cache";
 import { getGlassPerfSnapshot, resetGlassPerfCounters } from "../scene/perf-stats";
-import { createStubGl } from "../render/webgl/test-stub-gl";
+import { createStubGl, type StubGlOptions } from "../render/webgl/test-stub-gl";
 import { GlassNode } from "./GlassNode";
 import { GlassSurface } from "./GlassSurface";
 import { ensureLiquidGlassStyles } from "./inject-styles";
@@ -306,14 +306,14 @@ describe("glass React primitives", () => {
   });
 
   /** Safari UA + a stub WebGL2 context, so GlassNode takes the compositor path. */
-  function installWebglStub() {
+  function installWebglStub(options: StubGlOptions = {}) {
     resetSharedGlassCompositorForTests();
     // Re-mock getContext: hand out the GL stub for webgl2 (the compositor's
     // detached canvas) and keep the 2D-ish mock for everything else (scratch
     // scenes + blit targets).
     vi.restoreAllMocks();
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Safari/605.1.15 Version/17.0");
-    const { gl, calls } = createStubGl();
+    const { gl, calls, compile } = createStubGl(options);
     installCanvasMocks();
     const get2d = HTMLCanvasElement.prototype.getContext as ReturnType<typeof vi.fn>;
     const baseImpl = get2d.getMockImplementation()!;
@@ -325,7 +325,7 @@ describe("glass React primitives", () => {
       if (type === "webgl2") return gl as never;
       return baseImpl.call(this, type, ...rest);
     });
-    return { calls, getContextSpy };
+    return { calls, compile, getContextSpy };
   }
 
   function webglNodes(count: number, version = "v1") {
@@ -418,6 +418,112 @@ describe("glass React primitives", () => {
 
     expect(calls.filter((name) => name === "drawArrays").length).toBe(drawsBefore);
     expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 0, instances: 0 });
+  });
+
+  describe("while the shader programs are still building", () => {
+    /** Lets real timers run, so the compositor's poll for the programs can fire. */
+    const wait = (ms: number) =>
+      act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+      });
+
+    it("nodes show their surface, draw nothing, and do not switch to the CPU renderer", async () => {
+      const { calls, compile } = installWebglStub({ parallelCompile: true });
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      resetGlassPerfCounters();
+
+      await act(async () => {
+        root.render(webglNodes(3));
+      });
+      await wait(30);
+
+      // The canvases are in place and empty; the surfaces carry the look.
+      expect(host.querySelectorAll("canvas.lg-glass-node__canvas").length).toBe(3);
+      expect(host.querySelectorAll(".lg-glass-node__surface").length).toBe(3);
+      const snapshot = getGlassPerfSnapshot();
+      expect(snapshot.compositor).toEqual({ flushes: 0, instances: 0 });
+      expect(snapshot.draws).toEqual({ svg: 0, canvas: 0, webgl: 0 });
+      expect(calls.filter((name) => name === "drawArrays").length).toBe(0);
+      // Mounting never waited on the compiler.
+      expect(compile.statusQueries).toBe(0);
+      act(() => root.unmount());
+    });
+
+    it("every node is drawn, in one flush, as soon as the programs are done", async () => {
+      const { compile } = installWebglStub({ parallelCompile: true });
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      resetGlassPerfCounters();
+
+      await act(async () => {
+        root.render(webglNodes(3));
+      });
+      // A re-render while building only replaces what will be drawn.
+      await act(async () => {
+        root.render(webglNodes(3, "v2"));
+      });
+      expect(getGlassPerfSnapshot().compositor.flushes).toBe(0);
+
+      compile.complete = true;
+      await wait(30);
+      const snapshot = getGlassPerfSnapshot();
+      expect(snapshot.compositor).toEqual({ flushes: 1, instances: 3 });
+      expect(snapshot.draws).toEqual({ svg: 0, canvas: 0, webgl: 3 });
+      for (const canvas of host.querySelectorAll("canvas.lg-glass-node__canvas")) {
+        expect((canvas as HTMLCanvasElement).width).toBeGreaterThanOrEqual(32);
+      }
+
+      // From here on a commit draws in its own microtask again.
+      await act(async () => {
+        root.render(webglNodes(3, "v3"));
+      });
+      expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 2, instances: 6 });
+      act(() => root.unmount());
+    });
+
+    it("nodes switch to the CPU renderer when the programs turn out not to build", async () => {
+      const { calls, compile } = installWebglStub({ parallelCompile: true });
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      resetGlassPerfCounters();
+
+      await act(async () => {
+        root.render(webglNodes(3));
+      });
+      expect(getGlassPerfSnapshot().draws.canvas).toBe(0);
+
+      compile.linkOk = false;
+      compile.complete = true;
+      await wait(30);
+      const snapshot = getGlassPerfSnapshot();
+      expect(snapshot.draws.webgl).toBe(0);
+      expect(snapshot.draws.canvas).toBe(3);
+      expect(calls.filter((name) => name === "drawArrays").length).toBe(0);
+      // Same canvas elements: the CPU renderer draws into them.
+      expect(host.querySelectorAll("canvas.lg-glass-node__canvas").length).toBe(3);
+      act(() => root.unmount());
+    });
+
+    it("nodes unmounted while building are never drawn", async () => {
+      const { calls, compile } = installWebglStub({ parallelCompile: true });
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      resetGlassPerfCounters();
+
+      await act(async () => {
+        root.render(webglNodes(3));
+      });
+      act(() => root.unmount());
+      compile.complete = true;
+      await wait(30);
+      expect(calls.filter((name) => name === "drawArrays").length).toBe(0);
+      expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 0, instances: 0 });
+    });
   });
 
   it("GlassNode skips redraws when sourceVersion is stable across new drawSource closures", () => {

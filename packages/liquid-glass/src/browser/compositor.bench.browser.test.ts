@@ -84,6 +84,7 @@ async function runScenario(
     canvas: kind === "offscreen" ? new OffscreenCanvas(1, 1) : document.createElement("canvas"),
   });
   if (!compositor) throw new Error("compositor unavailable");
+  await compositor.whenReady();
   const targets = Array.from({ length: scenario.instances }, () => document.createElement("canvas"));
   const instances = targets.map((canvas) => compositor.register({ canvas }));
   const inputs = targets.map((_, index) => scenario.build(index));

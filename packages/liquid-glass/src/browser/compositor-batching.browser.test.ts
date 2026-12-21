@@ -27,13 +27,16 @@ const KINDS: SharedCanvasKind[] = ["offscreen", "dom"];
 
 let compositor: GlassCompositor | null = null;
 
-function create(
+async function create(
   kind: SharedCanvasKind,
   canvas = makeSharedCanvas(kind),
   options: { maxBlurredSceneBytes?: number } = {},
-): GlassCompositor {
+): Promise<GlassCompositor> {
   compositor = createGlassCompositor({ canvas, ...options });
   if (!compositor) throw new Error("compositor unavailable in the test browser");
+  // These tests are about batching, not startup (startup.browser.test.ts):
+  // begin with the shader programs built.
+  expect(await compositor.whenReady()).toBe(true);
   return compositor;
 }
 
@@ -59,7 +62,7 @@ const nextTask = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 for (const kind of KINDS) {
   describe(`batched compositor — ${kind} shared canvas`, () => {
     it("draws the whole pixel-guard matrix in ONE flush, every instance exact", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const fixtures = pixelGuardFixtures().map(([label, build]) => ({ label, input: build() }));
       const references = fixtures.map(({ input }) => renderReference(input));
       const targets = fixtures.map(() => document.createElement("canvas"));
@@ -80,7 +83,7 @@ for (const kind of KINDS) {
     });
 
     it("is independent of the order instances are queued in", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const fixtures = pixelGuardFixtures()
         .map(([label, build]) => ({ label, input: build() }))
         .reverse();
@@ -102,7 +105,7 @@ for (const kind of KINDS) {
     });
 
     it("stays exact over repeated flushes that reuse the shared canvas", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const fixtures = pixelGuardFixtures().map(([label, build]) => ({ label, input: build() }));
       const references = fixtures.map(({ input }) => renderReference(input));
       const targets = fixtures.map(() => document.createElement("canvas"));
@@ -125,7 +128,7 @@ for (const kind of KINDS) {
     });
 
     it("sends each instance's own scene to its own canvas (24 distinct colours)", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const targets: HTMLCanvasElement[] = [];
       const colours: Array<[number, number, number]> = [];
       for (let index = 0; index < 24; index += 1) {
@@ -165,7 +168,7 @@ for (const kind of KINDS) {
     });
 
     it("replaces a canvas's old pixels, including where the new frame is transparent", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const target = document.createElement("canvas");
       const instance = shared.register({ canvas: target });
 
@@ -185,7 +188,7 @@ for (const kind of KINDS) {
     });
 
     it("still replaces old pixels after the canvas's owner reset its 2D context", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const input = makeRectInput({ pixelRatio: 2 });
       const reference = renderReference(input);
       const target = document.createElement("canvas");
@@ -213,7 +216,7 @@ for (const kind of KINDS) {
     });
 
     it("leaves instances that were not updated untouched", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const inputA = makeRectInput({ pixelRatio: 2, seed: 1 });
       const inputB = makeRectInput({ pixelRatio: 2, seed: 2 });
       const inputB2 = makeRectInput({ pixelRatio: 2, seed: 5, lens: { blur: 6 } });
@@ -231,7 +234,7 @@ for (const kind of KINDS) {
     });
 
     it("draws the last input when one instance is updated several times in a task", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const target = document.createElement("canvas");
       const instance = shared.register({ canvas: target });
       const last = makeRectInput({ pixelRatio: 2, seed: 9, lens: { width: 120, height: 48, radius: 24 } });
@@ -246,7 +249,7 @@ for (const kind of KINDS) {
     });
 
     it("draws inside a requestAnimationFrame callback before that frame ends", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const target = document.createElement("canvas");
       const instance = shared.register({ canvas: target });
       const input = makeRectInput({ pixelRatio: 2 });
@@ -263,7 +266,7 @@ for (const kind of KINDS) {
     });
 
     it("splits a batch too big for one canvas and still gets every instance exact", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       // Three 2100px squares: no two fit side by side or stacked in 4096px.
       const inputs = [0, 1, 2].map((seed) =>
         makeRectInput({
@@ -286,7 +289,7 @@ for (const kind of KINDS) {
     }, 60_000);
 
     it("stays exact after the shared canvas shrinks back from a large batch", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const big = makeRectInput({
         lens: { width: 600, height: 300, radius: 60, mapSize: 128 },
         sceneWidth: 640,
@@ -312,7 +315,7 @@ for (const kind of KINDS) {
 
     it("keeps pixels through a real context loss and redraws on restore", async () => {
       const canvas = makeSharedCanvas(kind);
-      const shared = create(kind, canvas);
+      const shared = await create(kind, canvas);
       const gl = canvas.getContext("webgl2") as WebGL2RenderingContext;
       const loseContext = gl.getExtension("WEBGL_lose_context");
       expect(loseContext).not.toBeNull();
@@ -347,6 +350,9 @@ for (const kind of KINDS) {
       );
       loseContext!.restoreContext();
       await restored;
+      // The restored context builds its programs again, in the background
+      // where the browser can; the redraw follows that.
+      expect(await shared.whenReady()).toBe(true);
       // The newest input (rejected while lost) is what gets redrawn.
       expectSamePixels(renderReference(second), readCanvas(target), "after restore");
       expect(onFallback).not.toHaveBeenCalled();
@@ -358,7 +364,7 @@ for (const kind of KINDS) {
     });
 
     it("redraws from each instance's cached blurred scene, exactly, in any order", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const fixtures = pixelGuardFixtures().map(([label, build], index) => ({
         label,
         input: { ...build(), sceneKey: `scene-${index}` },
@@ -392,7 +398,7 @@ for (const kind of KINDS) {
     });
 
     it("reuses a cached blurred scene under changed optics", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const scene = makeScene(480, 240, 3);
       const base = makeRectInput({ pixelRatio: 2, scene, sceneKey: "same-backdrop", lens: { blur: 3 } });
       // Same backdrop and blur; different refraction, chroma and position.
@@ -427,7 +433,7 @@ for (const kind of KINDS) {
     });
 
     it("never shows one instance another's cached scene, even with equal scene keys", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const colours = ["rgb(220, 40, 40)", "rgb(40, 200, 60)", "rgb(50, 70, 230)"];
       const expected: Array<[number, number, number]> = [
         [220, 40, 40],
@@ -463,7 +469,7 @@ for (const kind of KINDS) {
 
     it("stays exact when the memory budget forces scenes to be released and rebuilt", async () => {
       // Room for roughly two of the fixtures' scenes at a time.
-      const shared = create(kind, makeSharedCanvas(kind), { maxBlurredSceneBytes: 480 * 240 * 4 * 2 });
+      const shared = await create(kind, makeSharedCanvas(kind), { maxBlurredSceneBytes: 480 * 240 * 4 * 2 });
       const fixtures = pixelGuardFixtures().map(([label, build], index) => ({
         label,
         input: { ...build(), sceneKey: `scene-${index}` },
@@ -497,7 +503,7 @@ for (const kind of KINDS) {
     });
 
     it("an instance registered after another was destroyed starts with a clean scene", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const first = makeRectInput({ pixelRatio: 2, seed: 2, sceneKey: "k" });
       const firstTarget = document.createElement("canvas");
       const firstInstance = shared.register({ canvas: firstTarget });
@@ -518,7 +524,7 @@ for (const kind of KINDS) {
 
     it("rebuilds cached scenes after a real context loss instead of trusting their keys", async () => {
       const canvas = makeSharedCanvas(kind);
-      const shared = create(kind, canvas);
+      const shared = await create(kind, canvas);
       const gl = canvas.getContext("webgl2") as WebGL2RenderingContext;
       const loseContext = gl.getExtension("WEBGL_lose_context");
       expect(loseContext).not.toBeNull();
@@ -548,6 +554,9 @@ for (const kind of KINDS) {
       resetGlassPerfCounters();
       loseContext!.restoreContext();
       await restored;
+      // The restored context builds its programs again, in the background
+      // where the browser can; the redraw follows that.
+      expect(await shared.whenReady()).toBe(true);
 
       inputs.forEach((_, index) => {
         expectSamePixels(references[index], readCanvas(targets[index]), `restored ${index}`);
@@ -565,7 +574,7 @@ for (const kind of KINDS) {
     });
 
     it("reports GPU time when timer queries are available", async () => {
-      const shared = create(kind);
+      const shared = await create(kind);
       const target = document.createElement("canvas");
       const instance = shared.register({ canvas: target });
       const input = makeRectInput({ pixelRatio: 2 });
@@ -596,6 +605,7 @@ describe("batched compositor — default shared canvas", () => {
     const fixtures = pixelGuardFixtures().map(([label, build]) => ({ label, input: build() }));
     const render = async (shared: GlassCompositor): Promise<PixelGrid[]> => {
       const targets = fixtures.map(() => document.createElement("canvas"));
+      await shared.whenReady();
       fixtures.forEach(({ input }, index) => shared.register({ canvas: targets[index] }).update(input));
       await Promise.resolve();
       const grids = targets.map((canvas) => readCanvas(canvas));

@@ -102,6 +102,14 @@ Glass cost scales with animated pixels, not element count. The invariants:
   has the same number of cells at 1x, 2x and 3x, and a heavy blur costs about
   what a light one does. Accuracy against an exact Gaussian is pinned by
   `blur-quality.browser.test.ts`.
+- **Startup does not wait for the shader compiler.** `render/webgl/programs.ts`
+  issues every compile and link before asking how any went, and in Chrome and
+  Safari polls `KHR_parallel_shader_compile` from timer tasks instead of
+  reading the status (which blocks). The compositor accepts updates meanwhile
+  and draws them in one flush when the programs are done; until then a node
+  shows its surface without refraction. `preloadLiquidGlass()` starts the
+  same work before the first component mounts. Firefox cannot report
+  progress and builds on the spot.
 - **Press tweens** quantize the glow term
   (`boostLens({ glowSteps })`) so a press touches a bounded set of cached maps
   while scale stays continuous via uniforms.
@@ -116,7 +124,8 @@ Glass cost scales with animated pixels, not element count. The invariants:
   `adaptiveQuality={false}`.
 - **Counters are always on.** `scene/perf-stats.ts` exposes draws/sec by
   backend, map/blur cache hit rates, main-thread time per stage (source,
-  blur, glass, blit), compositor flushes and instances per flush, and live GL
+  blur, glass, blit), compositor flushes and instances per flush, shader
+  program builds (main-thread time and time until usable), and live GL
   context counts (`__LIQUID_GLASS_PERF__.snapshot()` in the console; the
   playground renders a PerfOverlay). GPU time per flush is opt-in
   (`setGlassGpuTimingEnabled(true)`, where the browser has

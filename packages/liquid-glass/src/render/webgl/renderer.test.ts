@@ -8,6 +8,7 @@ import type { DisplacementMap } from "../../engine/types";
 import { createWebglGlassRenderer, type WebglGlassDrawInput } from "./renderer";
 import { BLUR_FRAGMENT_SHADER_SOURCE, planBlur } from "./blur";
 import { GLASS_FRAGMENT_SHADER_SOURCE, GLASS_VERTEX_SHADER_SOURCE } from "./shaders";
+import { createStubGl as createSharedStubGl } from "./test-stub-gl";
 
 /**
  * Minimal hand-rolled WebGL2 stub: records call names so tests can assert the
@@ -143,6 +144,7 @@ function makeDrawInput(overrides: Partial<WebglGlassDrawInput> = {}): WebglGlass
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -500,5 +502,253 @@ describe("createWebglGlassRenderer", () => {
     // Render after destroy is a no-op.
     renderer?.render(makeDrawInput());
     expect(calls.length).toBe(total);
+  });
+});
+
+describe("building the shader programs in the background", () => {
+  const draws = (calls: string[]) => calls.filter((name) => name === "drawArrays").length;
+
+  function setup(options: Parameters<typeof createWebglGlassRenderer>[1] = {}) {
+    vi.useFakeTimers();
+    const stub = createSharedStubGl({ parallelCompile: true });
+    const canvas = createStubCanvas(stub.gl);
+    const onReady = vi.fn();
+    const onContextLost = vi.fn();
+    const onContextRestored = vi.fn();
+    const renderer = createWebglGlassRenderer(canvas, { onReady, onContextLost, onContextRestored, ...options })!;
+    return { ...stub, canvas, renderer, onReady, onContextLost, onContextRestored };
+  }
+
+  it("is created without waiting for the programs", () => {
+    const { renderer, compile, onReady } = setup();
+    expect(renderer).not.toBeNull();
+    expect(renderer.isReady()).toBe(false);
+    expect(renderer.isContextLost()).toBe(false);
+    // Nothing was asked that would wait for the compiler.
+    expect(compile.statusQueries).toBe(0);
+    expect(onReady).not.toHaveBeenCalled();
+    renderer.destroy();
+  });
+
+  it("stays not ready, without ever waiting, for as long as the programs take", () => {
+    const { renderer, compile, onReady } = setup();
+    vi.advanceTimersByTime(2000);
+    expect(renderer.isReady()).toBe(false);
+    expect(compile.statusQueries).toBe(0);
+    expect(compile.completionQueries).toBeGreaterThan(3);
+    expect(onReady).not.toHaveBeenCalled();
+    renderer.destroy();
+  });
+
+  it("becomes ready and calls onReady once when the programs are done", () => {
+    const { renderer, compile, onReady } = setup();
+    vi.advanceTimersByTime(20);
+    compile.complete = true;
+    vi.advanceTimersByTime(4);
+    expect(renderer.isReady()).toBe(true);
+    expect(onReady).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1000);
+    expect(onReady).toHaveBeenCalledTimes(1);
+    // The poll is over.
+    expect(vi.getTimerCount()).toBe(0);
+    renderer.destroy();
+  });
+
+  it("draws normally once ready", () => {
+    const { renderer, compile, calls } = setup();
+    compile.complete = true;
+    vi.advanceTimersByTime(0);
+    renderer.render(makeDrawInput());
+    expect(draws(calls)).toBeGreaterThanOrEqual(2);
+    renderer.destroy();
+  });
+
+  it("render() before the programs are done waits for them and draws", () => {
+    const { renderer, compile, calls, onReady } = setup();
+    renderer.render(makeDrawInput());
+    expect(draws(calls)).toBeGreaterThanOrEqual(2);
+    expect(renderer.isReady()).toBe(true);
+    // It had to ask for the real status: one read per program.
+    expect(compile.statusQueries).toBe(3);
+    // The caller that waited needs no callback, and the poll is over.
+    vi.advanceTimersByTime(1000);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    renderer.destroy();
+  });
+
+  it("clear() before the programs are done neither waits nor draws", () => {
+    const { renderer, compile, calls } = setup();
+    renderer.clear();
+    expect(calls).not.toContain("clear");
+    expect(compile.statusQueries).toBe(0);
+    expect(renderer.isReady()).toBe(false);
+    renderer.destroy();
+  });
+
+  it("programs that fail to build report it as a loss, so the owner falls back", () => {
+    const { renderer, compile, calls, onReady, onContextLost } = setup();
+    compile.linkOk = false;
+    compile.complete = true;
+    vi.advanceTimersByTime(0);
+    expect(onContextLost).toHaveBeenCalledTimes(1);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(renderer.isContextLost()).toBe(true);
+    expect(renderer.isReady()).toBe(false);
+    renderer.render(makeDrawInput());
+    expect(draws(calls)).toBe(0);
+    // The failed programs were released, not leaked.
+    expect(calls.filter((name) => name === "deleteProgram").length).toBe(3);
+    renderer.destroy();
+  });
+
+  it("a failure found by a waiting render() is reported the same way", () => {
+    const { renderer, compile, calls, onContextLost } = setup();
+    compile.linkOk = false;
+    renderer.render(makeDrawInput());
+    expect(draws(calls)).toBe(0);
+    expect(onContextLost).toHaveBeenCalledTimes(1);
+    expect(renderer.isContextLost()).toBe(true);
+    // A failed renderer does not start over on a restore.
+    renderer.canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(renderer.isContextLost()).toBe(true);
+    renderer.destroy();
+  });
+
+  it("a context lost while building stops the poll and reports the loss", () => {
+    const { renderer, canvas, compile, onReady, onContextLost } = setup();
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+    expect(onContextLost).toHaveBeenCalledTimes(1);
+    expect(renderer.isContextLost()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    compile.complete = true;
+    vi.advanceTimersByTime(1000);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(renderer.isReady()).toBe(false);
+    renderer.destroy();
+  });
+
+  it("a context that reads as lost before its event arrives is not mistaken for a finished build", () => {
+    const { renderer, compile, calls, setContextLost, onReady, onContextLost } = setup();
+    compile.complete = true;
+    setContextLost(true);
+    vi.advanceTimersByTime(40);
+    // Not finished, and not failed: the loss event decides what happens next.
+    expect(onReady).not.toHaveBeenCalled();
+    expect(onContextLost).not.toHaveBeenCalled();
+    renderer.render(makeDrawInput());
+    expect(draws(calls)).toBe(0);
+    renderer.destroy();
+  });
+
+  it("a restored context builds again in the background and reports back when it is usable", () => {
+    const { renderer, canvas, compile, calls, onReady, onContextRestored } = setup();
+    compile.complete = true;
+    vi.advanceTimersByTime(0);
+    expect(onReady).toHaveBeenCalledTimes(1);
+
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+    compile.complete = false;
+    const queries = compile.statusQueries;
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    // Rebuilding: still reported lost, nothing waited for, nothing drawn.
+    expect(renderer.isContextLost()).toBe(true);
+    expect(onContextRestored).not.toHaveBeenCalled();
+    expect(compile.statusQueries).toBe(queries);
+    renderer.render(makeDrawInput());
+    expect(draws(calls)).toBe(0);
+
+    compile.complete = true;
+    vi.advanceTimersByTime(4);
+    expect(renderer.isContextLost()).toBe(false);
+    expect(renderer.isReady()).toBe(true);
+    expect(onContextRestored).toHaveBeenCalledTimes(1);
+    // onReady is about creation only.
+    expect(onReady).toHaveBeenCalledTimes(1);
+    renderer.render(makeDrawInput());
+    expect(draws(calls)).toBeGreaterThanOrEqual(2);
+    renderer.destroy();
+  });
+
+  it("a second loss during the rebuild abandons that build too", () => {
+    const { renderer, canvas, compile, onContextRestored } = setup();
+    compile.complete = true;
+    vi.advanceTimersByTime(0);
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+    compile.complete = false;
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+    compile.complete = true;
+    vi.advanceTimersByTime(1000);
+    expect(onContextRestored).not.toHaveBeenCalled();
+    expect(renderer.isContextLost()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    renderer.destroy();
+  });
+
+  it("destroy() while building releases the programs and stops the poll", () => {
+    const { renderer, compile, calls, onReady } = setup();
+    renderer.destroy();
+    expect(calls.filter((name) => name === "deleteProgram").length).toBe(3);
+    expect(calls.filter((name) => name === "deleteShader").length).toBe(4);
+    expect(vi.getTimerCount()).toBe(0);
+    compile.complete = true;
+    vi.advanceTimersByTime(1000);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(renderer.isReady()).toBe(false);
+  });
+
+  it("destroy() after a background build releases everything a blocking one would", () => {
+    const { renderer, compile, calls } = setup();
+    compile.complete = true;
+    vi.advanceTimersByTime(0);
+    renderer.destroy();
+    expect(calls.filter((name) => name === "deleteProgram").length).toBe(3);
+    expect(calls.filter((name) => name === "deleteTexture").length).toBe(4);
+    expect(calls.filter((name) => name === "deleteFramebuffer").length).toBe(2);
+    expect(calls.filter((name) => name === "deleteBuffer").length).toBe(1);
+    expect(calls.filter((name) => name === "deleteVertexArray").length).toBe(1);
+  });
+
+  describe("where the browser cannot report progress", () => {
+    it("is ready on return, as before, and needs no onReady", () => {
+      vi.useFakeTimers();
+      const { gl, compile } = createSharedStubGl();
+      const onReady = vi.fn();
+      const renderer = createWebglGlassRenderer(createStubCanvas(gl), { onReady })!;
+      expect(renderer.isReady()).toBe(true);
+      // One status read per program, not one per shader as well.
+      expect(compile.statusQueries).toBe(3);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(1000);
+      expect(onReady).not.toHaveBeenCalled();
+      renderer.destroy();
+    });
+
+    it("returns null when the programs do not build", () => {
+      const { gl, compile, calls } = createSharedStubGl();
+      compile.linkOk = false;
+      expect(createWebglGlassRenderer(createStubCanvas(gl))).toBeNull();
+      expect(calls.filter((name) => name === "deleteProgram").length).toBe(3);
+    });
+
+    it("isReady() is false while the context is lost and true again once restored", () => {
+      const { gl } = createSharedStubGl();
+      const canvas = createStubCanvas(gl);
+      const renderer = createWebglGlassRenderer(canvas)!;
+      canvas.dispatchEvent(new Event("webglcontextlost"));
+      expect(renderer.isReady()).toBe(false);
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(renderer.isReady()).toBe(true);
+      renderer.destroy();
+      expect(renderer.isReady()).toBe(false);
+    });
+  });
+
+  it("releases the programs when the rest of the resources cannot be created", () => {
+    const { gl, calls } = createSharedStubGl();
+    (gl as unknown as { createBuffer: () => unknown }).createBuffer = () => null;
+    expect(createWebglGlassRenderer(createStubCanvas(gl))).toBeNull();
+    expect(calls.filter((name) => name === "deleteProgram").length).toBe(3);
   });
 });

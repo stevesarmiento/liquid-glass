@@ -37,6 +37,8 @@ afterEach(() => {
 
 async function renderThroughCompositor(input: WebglGlassDrawInput): Promise<PixelGrid> {
   if (!compositor) throw new Error("compositor unavailable in the test browser");
+  // The shader programs build in the background in Chrome and Safari.
+  expect(await compositor.whenReady()).toBe(true);
   const target = document.createElement("canvas");
   const instance = compositor.register({ canvas: target });
   expect(instance.update(input)).toBe(true);

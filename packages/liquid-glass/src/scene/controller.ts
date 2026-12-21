@@ -496,7 +496,9 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
           lens.chroma,
           lens.maxSlope,
         ].join("|");
-        if (drawKey !== lastWebglDrawKey) {
+        // Shader programs still building: leave the canvas as it is rather
+        // than stall here waiting for them; `onReady` applies again.
+        if (webglRenderer.isReady() && drawKey !== lastWebglDrawKey) {
           webglRenderer.render({
             scene: image,
             sceneKey,
@@ -766,7 +768,8 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
       domWrites += Number(setStyle(webglState.canvas, "display", "block"));
       domWrites += Number(hideCanvasRenderer());
       if (image && lastMergedMap) {
-        if (`mw|${mergedDrawKey}` !== lastWebglDrawKey) {
+        // As above: no draw until the shader programs are built.
+        if (webglRenderer.isReady() && `mw|${mergedDrawKey}` !== lastWebglDrawKey) {
           webglRenderer.render({
             scene: image,
             sceneKey: [
@@ -940,6 +943,11 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
         },
         onContextRestored: () => {
           // The draw key must not skip the first post-restore render.
+          lastWebglDrawKey = "";
+          scheduleApply();
+        },
+        onReady: () => {
+          // The programs finished building: draw what was held back.
           lastWebglDrawKey = "";
           scheduleApply();
         },

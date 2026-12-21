@@ -277,6 +277,27 @@ controller.destroy(); // cancels pending frames, disconnects observers`}</CodeBl
       </div>
 
       <div>
+        <h2>Startup and preloading</h2>
+        <p>
+          The WebGL renderer needs three shader programs. Chrome and Safari build them in the
+          background, so mounting the first piece of glass does not stall the page while the
+          compiler runs; until they are done the glass shows its surface without refraction, then
+          draws. Firefox cannot report progress and builds them on the spot. To have glass draw on
+          its first frame, start that work early — at app start, on route prefetch, or on hover of
+          a link to a page with glass:
+        </p>
+        <CodeBlock>{`import { preloadLiquidGlass } from "liquid-glass";
+
+void preloadLiquidGlass();
+// { engineMode: "wasm" } also loads the WASM engine;
+// { webgl: false } skips the context on pages that only refract live DOM.`}</CodeBlock>
+        <p>
+          It resolves with which engine and whether WebGL are ready, never rejects, and is safe to
+          call repeatedly and during server rendering.
+        </p>
+      </div>
+
+      <div>
         <h2>Accessibility</h2>
         <p>
           With respectReducedTransparency enabled (the default), the controller listens to

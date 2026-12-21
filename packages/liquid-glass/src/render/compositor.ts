@@ -21,9 +21,9 @@ import {
 } from "./webgl/blur";
 import type { WebglGlassDrawInput, WebglGlassViewport } from "./contract";
 import {
+  beginResources,
   clampPixelRatio,
   createLinearMapTexture,
-  createResources,
   defaultPixelRatio,
   deleteResources,
   drawGlassPass,
@@ -31,7 +31,9 @@ import {
   safeGetLoseContextExtension,
   uploadMapTexture,
   type GlResources,
+  type PendingResources,
 } from "./webgl/renderer";
+import { pollUntil } from "./webgl/programs";
 
 /**
  * Shared glass compositor: ONE WebGL2 context per page for every
@@ -62,7 +64,10 @@ import {
  * faster than the direct copy once frames are a task apart.
  *
  * Resource sharing:
- * - one program pair / VAO / quad / blur scratch buffer for the whole page;
+ * - one set of programs / VAO / quad / blur scratch buffer for the whole
+ *   page, built in the background where the browser allows it (see
+ *   webgl/programs.ts): instances updated before the programs are done wait
+ *   in the queue and keep showing what they showed;
  * - every instance keeps its OWN blurred scene, so an instance whose backdrop
  *   did not change skips the upload and the blur however many other
  *   instances were drawn in between (one shared target made every instance
@@ -132,12 +137,26 @@ export interface GlassCompositorInstance {
 
 export interface GlassCompositor {
   isAvailable(): boolean;
+  /**
+   * False while the shader programs are still building (Chrome and Safari
+   * build them in the background) and while the context is lost. Instances
+   * updated before then are drawn as soon as the programs are done; their
+   * canvases stay as they were until that.
+   */
+  isReady(): boolean;
+  /**
+   * Resolves once the compositor can draw: true when its programs are
+   * built, false when they failed, the context was lost, or the compositor
+   * was destroyed first. Never rejects.
+   */
+  whenReady(): Promise<boolean>;
   register(target: GlassCompositorTarget): GlassCompositorInstance;
   readonly instanceCount: number;
   /**
    * Draws every queued instance now. Runs by itself in a microtask after
    * `update()`; call it only when the pixels are needed before the current
-   * task ends.
+   * task ends. If the shader programs are still building, this waits for
+   * them (the microtask flush does not: it leaves the instances queued).
    */
   flush(): void;
   /** @internal */
@@ -228,6 +247,11 @@ export function createGlassCompositor(
   const glCanvas: SharedCanvas = shared.canvas;
   const gl: WebGL2RenderingContext = shared.gl;
   let resources: GlResources | null = null;
+  /** A resource build still in progress (see webgl/programs.ts). */
+  let pending: PendingResources | null = null;
+  let stopPolling: (() => void) | null = null;
+  /** `whenReady()` callers waiting for the build in progress. */
+  let readyWaiters: Array<(ready: boolean) => void> = [];
   let contextLost = false;
   let failed = false;
   let destroyed = false;
@@ -257,11 +281,61 @@ export function createGlassCompositor(
   let timerExt: GpuTimerExtension | null | undefined;
   let pendingQueries: WebGLQuery[] = [];
 
+  const answerReady = (ready: boolean): void => {
+    const waiters = readyWaiters;
+    readyWaiters = [];
+    for (const answer of waiters) answer(ready);
+  };
+
   const failPermanently = () => {
     if (failed) return;
     failed = true;
     dirty.clear();
+    answerReady(false);
     for (const record of instances) record.target.onFallback?.();
+  };
+
+  const dropBuild = (): void => {
+    stopPolling?.();
+    stopPolling = null;
+    pending = null;
+  };
+
+  /**
+   * Starts building the GL resources. Where the browser can report progress
+   * the build goes on in the background, and whatever was queued meanwhile
+   * is drawn once it is done; elsewhere the resources exist on return.
+   * Throws when the build cannot start, or fails on the spot.
+   */
+  const beginBuild = (): void => {
+    const build = beginResources(gl);
+    if (!build.parallel) {
+      resources = build.finish();
+      answerReady(true);
+      return;
+    }
+    pending = build;
+    stopPolling = pollUntil(() => {
+      if (!build.isComplete()) return false;
+      if (settle()) drain(false);
+      return true;
+    });
+  };
+
+  /** Turns a build in progress into resources, waiting for it if it must. False when there are none to use. */
+  const settle = (): boolean => {
+    const build = pending;
+    if (!build) return resources !== null;
+    dropBuild();
+    try {
+      resources = build.finish();
+    } catch {
+      resources = null;
+      failPermanently();
+      return false;
+    }
+    answerReady(true);
+    return true;
   };
 
   const onContextLost = (event: Event): void => {
@@ -269,6 +343,9 @@ export function createGlassCompositor(
     contextLost = true;
     glassWebglContextLost();
     resources = null;
+    // A build in progress died with the context; a restore starts another.
+    dropBuild();
+    answerReady(false);
     mapTextures = new Map();
     // The blurred scenes died with the context: forget them without deleting.
     for (const record of sceneOwners) {
@@ -291,8 +368,9 @@ export function createGlassCompositor(
 
   const onContextRestored = (): void => {
     if (destroyed || failed) return;
+    dropBuild();
     try {
-      resources = createResources(gl);
+      beginBuild();
       contextLost = false;
     } catch {
       resources = null;
@@ -300,18 +378,19 @@ export function createGlassCompositor(
       return;
     }
     // Re-render every instance from its stored input; per-node canvases kept
-    // their last pixels through the loss, so this just refreshes them.
+    // their last pixels through the loss, so this just refreshes them. With
+    // the programs still building, they wait in the queue for that.
     for (const record of instances) {
       if (record.lastInput) dirty.add(record);
     }
-    flush();
+    drain(false);
   };
 
   glCanvas.addEventListener("webglcontextlost", onContextLost, false);
   glCanvas.addEventListener("webglcontextrestored", onContextRestored, false);
 
   try {
-    resources = createResources(gl);
+    beginBuild();
   } catch {
     glCanvas.removeEventListener("webglcontextlost", onContextLost, false);
     glCanvas.removeEventListener("webglcontextrestored", onContextRestored, false);
@@ -440,7 +519,7 @@ export function createGlassCompositor(
     flushScheduled = true;
     const run = () => {
       // A manual flush() may already have drawn everything.
-      if (flushScheduled) flush();
+      if (flushScheduled) drain(false);
     };
     if (typeof queueMicrotask === "function") queueMicrotask(run);
     else void Promise.resolve().then(run);
@@ -564,7 +643,17 @@ export function createGlassCompositor(
     addGlassStageTime("blit", glassNow() - startedAt);
   }
 
+  /** Draws every queued instance now, waiting for the shader programs if they are still building. */
   function flush(): void {
+    drain(true);
+  }
+
+  /**
+   * Draws the queue. With the programs still building, `wait` decides:
+   * true waits for them here; false leaves the queue as it is, to be drawn
+   * when the build is done.
+   */
+  function drain(wait: boolean): void {
     flushScheduled = false;
     // A flush never nests (onFallback handlers may call back into update()).
     if (flushing || dirty.size === 0) return;
@@ -574,7 +663,16 @@ export function createGlassCompositor(
     }
     // While the context is lost nothing can be drawn; the restore handler
     // re-renders every instance from its stored input.
-    if (isLost() || !resources) {
+    if (isLost()) {
+      dirty.clear();
+      return;
+    }
+    if (pending) {
+      if (!wait) return;
+      // A failed build has already sent every instance to its fallback.
+      if (!settle()) return;
+    }
+    if (!resources) {
       dirty.clear();
       return;
     }
@@ -682,8 +780,10 @@ export function createGlassCompositor(
 
   /** Marks an instance for the next flush. False when it cannot be rendered. */
   function enqueue(record: InstanceRecord, input: WebglGlassDrawInput): boolean {
-    if (destroyed || failed || !resources || record.destroyed) return false;
+    if (destroyed || failed || record.destroyed) return false;
     if (isLost()) return false;
+    // Programs still building: queue it; the build's completion draws it.
+    if (!resources && !pending) return false;
     if (!planJob(record, input)) return false;
     dirty.add(record);
     scheduleFlush();
@@ -693,6 +793,19 @@ export function createGlassCompositor(
   return {
     isAvailable() {
       return !destroyed && !failed;
+    },
+    isReady() {
+      return resources !== null && !destroyed && !failed && !contextLost;
+    },
+    whenReady() {
+      if (destroyed || failed) return Promise.resolve(false);
+      if (resources && !contextLost) return Promise.resolve(true);
+      // Nothing being built means the context is lost; do not make the
+      // caller wait for a restore that may never come.
+      if (!pending) return Promise.resolve(false);
+      return new Promise<boolean>((resolve) => {
+        readyWaiters.push(resolve);
+      });
     },
     get instanceCount() {
       return instances.size;
@@ -731,6 +844,9 @@ export function createGlassCompositor(
       if (destroyed) return;
       destroyed = true;
       dirty.clear();
+      pending?.cancel();
+      dropBuild();
+      answerReady(false);
       glassWebglContextDestroyed();
       glCanvas.removeEventListener("webglcontextlost", onContextLost, false);
       glCanvas.removeEventListener("webglcontextrestored", onContextRestored, false);
