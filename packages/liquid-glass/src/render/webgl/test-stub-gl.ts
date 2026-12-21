@@ -18,6 +18,11 @@ export function createStubGl(options: StubGlOptions = {}) {
   const texImages: unknown[][] = [];
   /** Every texture handed out, and every one deleted, in order. */
   const textures = { created: [] as object[], deleted: [] as object[] };
+  /** Textures that were bound after they had been deleted (always a bug). */
+  const staleBinds: object[] = [];
+  /** The framebuffer each `gl.drawArrays` call drew into, in order (null = the canvas). */
+  const drawTargets: Array<object | null> = [];
+  let boundFramebuffer: object | null = null;
   /** Timer-query state the test can steer. */
   const timer = {
     resultAvailable: true,
@@ -94,7 +99,10 @@ export function createStubGl(options: StubGlOptions = {}) {
       textures.created.push(texture);
       return texture;
     },
-    bindTexture: record("bindTexture"),
+    bindTexture: (_target: number, texture: object | null) => {
+      calls.push("bindTexture");
+      if (texture && textures.deleted.includes(texture)) staleBinds.push(texture);
+    },
     texParameteri: record("texParameteri"),
     texImage2D: (...args: unknown[]) => {
       calls.push("texImage2D");
@@ -107,7 +115,10 @@ export function createStubGl(options: StubGlOptions = {}) {
     pixelStorei: record("pixelStorei"),
     activeTexture: record("activeTexture"),
     createFramebuffer: () => ({}),
-    bindFramebuffer: record("bindFramebuffer"),
+    bindFramebuffer: (_target: number, framebuffer: object | null) => {
+      calls.push("bindFramebuffer");
+      boundFramebuffer = framebuffer;
+    },
     framebufferTexture2D: record("framebufferTexture2D"),
     deleteFramebuffer: record("deleteFramebuffer"),
     useProgram: record("useProgram"),
@@ -123,7 +134,10 @@ export function createStubGl(options: StubGlOptions = {}) {
       viewports.push(args);
     },
     disable: record("disable"),
-    drawArrays: record("drawArrays"),
+    drawArrays: () => {
+      calls.push("drawArrays");
+      drawTargets.push(boundFramebuffer);
+    },
     clearColor: record("clearColor"),
     clear: record("clear"),
     isContextLost: () => contextLost,
@@ -164,6 +178,8 @@ export function createStubGl(options: StubGlOptions = {}) {
     viewports,
     texImages,
     textures,
+    staleBinds,
+    drawTargets,
     timer,
     setContextLost(value: boolean) {
       contextLost = value;

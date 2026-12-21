@@ -522,7 +522,7 @@ describe("blurred-scene memory", () => {
     compositor.destroy();
   });
 
-  it("an evicted instance still draws correctly: it gets a fresh scene and its pixels are copied out", () => {
+  it("a flush too big for the budget still draws everyone, and trims afterwards", () => {
     const stub = createStubGl();
     const compositor = createGlassCompositor({
       canvas: createStubGlCanvas(stub.gl),
@@ -539,12 +539,32 @@ describe("blurred-scene memory", () => {
       b.update(inputB);
       compositor.flush();
     }
-    // One slot for two instances: every draw re-blurs, nobody is dropped.
-    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 0, cacheMisses: 8 });
+    // One slot for two instances drawn together: both are drawn every frame
+    // (the flush runs over budget rather than drop one), then the older
+    // scene is released. So b, drawn last, keeps hitting; a re-blurs.
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 3, cacheMisses: 5 });
     expect(targetA.drawImageCalls.length).toBe(4);
     expect(targetB.drawImageCalls.length).toBe(4);
-    // Never more than one scene alive beyond the one being drawn.
-    expect(stub.textures.deleted.length).toBe(7);
+    expect(stub.textures.deleted.length).toBe(4);
+    // No glass pass ever read a scene that had already been released.
+    expect(stub.staleBinds).toEqual([]);
+    compositor.destroy();
+  });
+
+  it("never releases a scene that an instance of the same flush still has to read", () => {
+    // Room for one scene; eight instances, all drawn in every flush, with
+    // cached scenes from the flush before.
+    const { compositor, add, staleBinds, textures } = setup(SCENE_BYTES);
+    const nodes = Array.from({ length: 8 }, (_, index) => add(`scene-${index}`));
+    const targetsDrawn = () => getGlassPerfSnapshot().compositor.instances;
+    for (let frame = 0; frame < 3; frame += 1) {
+      for (const node of nodes) node.instance.update(node.input);
+      compositor.flush();
+    }
+    expect(targetsDrawn()).toBe(24);
+    expect(staleBinds).toEqual([]);
+    // After each flush all but the newest scene went back: 7 per flush.
+    expect(textures.deleted.length).toBe(21);
     compositor.destroy();
   });
 
@@ -909,6 +929,121 @@ describe("layout in the shared canvas", () => {
     compositor.flush();
     expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 64, 48]);
     compositor.destroy();
+  });
+});
+
+describe("pass order", () => {
+  /** True when every draw into a texture comes before the first draw into the canvas. */
+  const texturesFirst = (targets: Array<object | null>) => {
+    const firstCanvasDraw = targets.indexOf(null);
+    return firstCanvasDraw > 0 && targets.slice(firstCanvasDraw).every((target) => target === null);
+  };
+  const canvasDraws = (targets: Array<object | null>) => targets.filter((target) => target === null).length;
+
+  it("runs every blur pass of a flush before the first glass pass", () => {
+    const { gl, drawTargets } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const instances = Array.from({ length: 5 }, () =>
+      compositor.register({ canvas: createStub2dCanvas().canvas }),
+    );
+    instances.forEach((instance, index) => instance.update(makeDrawInput({ sceneKey: `s${index}` })));
+    compositor.flush();
+
+    // Draws into textures (the blur passes) first, then into the canvas
+    // (null) for every glass pass: the drawing into the shared canvas is
+    // never interrupted by a pass into a texture.
+    expect(texturesFirst(drawTargets)).toBe(true);
+    expect(canvasDraws(drawTargets)).toBe(5);
+    expect(drawTargets.length).toBeGreaterThanOrEqual(10);
+    compositor.destroy();
+  });
+
+  it("keeps that order when only some instances need a new blurred scene", () => {
+    const { gl, drawTargets } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const instances = Array.from({ length: 4 }, () =>
+      compositor.register({ canvas: createStub2dCanvas().canvas }),
+    );
+    const inputs = instances.map((_, index) => makeDrawInput({ sceneKey: `s${index}` }));
+    instances.forEach((instance, index) => instance.update(inputs[index]));
+    compositor.flush();
+    resetGlassPerfCounters();
+    drawTargets.length = 0;
+
+    // Instances 1 and 3 changed; 0 and 2 are cache hits.
+    instances.forEach((instance, index) =>
+      instance.update(index % 2 === 1 ? { ...inputs[index], sceneKey: `s${index}-new` } : inputs[index]),
+    );
+    compositor.flush();
+    expect(getGlassPerfSnapshot().blur).toEqual({ cacheHits: 2, cacheMisses: 2 });
+    expect(texturesFirst(drawTargets)).toBe(true);
+    expect(canvasDraws(drawTargets)).toBe(4);
+    compositor.destroy();
+  });
+
+  it("a flush of cache hits draws into the canvas only", () => {
+    const { gl, drawTargets } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const instances = Array.from({ length: 3 }, () =>
+      compositor.register({ canvas: createStub2dCanvas().canvas }),
+    );
+    const inputs = instances.map((_, index) => makeDrawInput({ sceneKey: `s${index}` }));
+    instances.forEach((instance, index) => instance.update(inputs[index]));
+    compositor.flush();
+    drawTargets.length = 0;
+    instances.forEach((instance, index) => instance.update(inputs[index]));
+    compositor.flush();
+    expect(drawTargets).toEqual([null, null, null]);
+    compositor.destroy();
+  });
+
+  it("an instance whose blur fails gets no glass pass and no copy; the others get both", () => {
+    const { gl, drawTargets } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const badScene = document.createElement("canvas");
+    const stub = gl as unknown as { texImage2D: (...args: unknown[]) => void };
+    const original = stub.texImage2D;
+    stub.texImage2D = (...args: unknown[]) => {
+      if (args[5] === badScene) throw new Error("tainted canvas");
+      original(...args);
+    };
+    const good = createStub2dCanvas();
+    const bad = createStub2dCanvas();
+    compositor.register({ canvas: good.canvas }).update(makeDrawInput({ sceneKey: "good" }));
+    compositor.register({ canvas: bad.canvas }).update(makeDrawInput({ scene: badScene, sceneKey: "bad" }));
+    compositor.flush();
+    expect(canvasDraws(drawTargets)).toBe(1);
+    expect(good.drawImageCalls.length).toBe(1);
+    expect(bad.drawImageCalls.length).toBe(0);
+    compositor.destroy();
+  });
+
+  it("an instance whose glass pass fails is rejected without taking the others down", () => {
+    const { gl, textures } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    // A map of a size no other test input uses, so its upload can be told apart.
+    const badMap = makeMap(7);
+    const stub = gl as unknown as { texImage2D: (...args: unknown[]) => void };
+    const original = stub.texImage2D;
+    stub.texImage2D = (...args: unknown[]) => {
+      if (args.length === 9 && args[3] === 7 && args[8] !== null) throw new Error("bad map upload");
+      original(...args);
+    };
+    const good = createStub2dCanvas();
+    const bad = createStub2dCanvas();
+    const onBadFallback = vi.fn();
+    compositor.register({ canvas: good.canvas }).update(makeDrawInput({ sceneKey: "good" }));
+    compositor
+      .register({ canvas: bad.canvas, onFallback: onBadFallback })
+      .update(makeDrawInput({ map: badMap, sceneKey: "bad" }));
+    expect(() => compositor.flush()).not.toThrow();
+    expect(good.drawImageCalls.length).toBe(1);
+    expect(bad.drawImageCalls.length).toBe(0);
+    expect(onBadFallback).toHaveBeenCalledTimes(1);
+    // Its scene and the map texture that failed to upload were both released.
+    expect(textures.deleted.length).toBe(2);
+    compositor.destroy();
+    expect(new Set(textures.deleted).size).toBe(textures.created.length);
   });
 });
 

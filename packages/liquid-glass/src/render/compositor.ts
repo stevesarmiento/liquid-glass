@@ -248,6 +248,8 @@ export function createGlassCompositor(
   // Instances that hold a blurred scene. Insertion order doubles as LRU order
   // (delete + re-add on every draw).
   const sceneOwners = new Set<InstanceRecord>();
+  /** Instances of the chunk being drawn: their scenes are not to be released before its glass passes ran. */
+  const pinnedScenes = new Set<InstanceRecord>();
   let sceneBytesTotal = 0;
   const maxSceneBytes = Math.max(0, options.maxBlurredSceneBytes ?? DEFAULT_MAX_BLURRED_SCENE_BYTES);
 
@@ -274,6 +276,7 @@ export function createGlassCompositor(
       record.sceneBytes = 0;
     }
     sceneOwners.clear();
+    pinnedScenes.clear();
     sceneBytesTotal = 0;
     // Queries belong to the lost context.
     pendingQueries = [];
@@ -326,7 +329,13 @@ export function createGlassCompositor(
       return cached;
     }
     const texture = createLinearMapTexture(gl);
-    uploadMapTexture(gl, texture, map);
+    try {
+      uploadMapTexture(gl, texture, map);
+    } catch (error) {
+      // Not pooled, so nothing else would ever release it.
+      gl.deleteTexture(texture);
+      throw error;
+    }
     mapTextures.set(map, texture);
     while (mapTextures.size > MAX_MAP_TEXTURES) {
       const oldest = mapTextures.keys().next().value as DisplacementMap;
@@ -351,6 +360,7 @@ export function createGlassCompositor(
     sceneBytesTotal -= record.sceneBytes;
     record.sceneBytes = 0;
     sceneOwners.delete(record);
+    pinnedScenes.delete(record);
     try {
       deleteBlurredScene(gl, scene);
     } catch {
@@ -358,11 +368,7 @@ export function createGlassCompositor(
     }
   }
 
-  /**
-   * Records what `record`'s scene now holds and releases the least recently
-   * drawn scenes of OTHER instances while the total is over budget. The
-   * instance being drawn always keeps its own, even alone over budget.
-   */
+  /** Records what `record`'s scene now holds and marks it most recently used. */
   function accountScene(record: InstanceRecord, scene: BlurredScene): void {
     const bytes = scene.width * scene.height * 4;
     sceneBytesTotal += bytes - record.sceneBytes;
@@ -370,10 +376,22 @@ export function createGlassCompositor(
     // Most recently used goes last.
     sceneOwners.delete(record);
     sceneOwners.add(record);
+    trimScenes();
+  }
+
+  /**
+   * Releases the least recently drawn scenes while the total is over budget.
+   * Scenes of the chunk being drawn are never released (it may run over
+   * budget until it is done), and neither is the most recent one, so an
+   * instance that alone exceeds the budget still keeps its cache.
+   */
+  function trimScenes(): void {
     if (sceneBytesTotal <= maxSceneBytes) return;
+    let newest: InstanceRecord | undefined;
+    for (const owner of sceneOwners) newest = owner;
     for (const owner of sceneOwners) {
       if (sceneBytesTotal <= maxSceneBytes) break;
-      if (owner !== record) releaseScene(owner);
+      if (owner !== newest && !pinnedScenes.has(owner)) releaseScene(owner);
     }
   }
 
@@ -479,8 +497,11 @@ export function createGlassCompositor(
     return { query, target };
   }
 
-  /** Draws one job into its rectangle of the shared canvas. */
-  function drawJob(r: GlResources, job: Job, x: number, yTop: number): void {
+  /**
+   * Makes sure the job's instance holds the blurred scene the job needs
+   * (uploading and blurring only when its content changed) and returns it.
+   */
+  function prepareScene(r: GlResources, job: Job): BlurredScene {
     const { record, input, pixelRatio, sceneW, sceneH } = job;
     // Each instance owns its blurred scene, so the cache check is just "does
     // my texture already hold this content".
@@ -502,8 +523,13 @@ export function createGlassCompositor(
       scene.key = key;
     }
     accountScene(record, scene);
-    drawGlassPass(gl, r, input, job.viewport, job.outW, job.outH, {
-      mapTexture: getMapTexture(input.map),
+    return scene;
+  }
+
+  /** Draws one job's glass pass into its rectangle of the shared canvas. */
+  function drawJob(r: GlResources, job: Job, scene: BlurredScene, x: number, yTop: number): void {
+    drawGlassPass(gl, r, job.input, job.viewport, job.outW, job.outH, {
+      mapTexture: getMapTexture(job.input.map),
       sceneTexture: scene.texture,
       originX: x,
       // GL window coordinates run bottom-up; the layout is top-down.
@@ -579,22 +605,44 @@ export function createGlassCompositor(
               glCanvas.width = size.width;
               glCanvas.height = size.height;
             }
-            const placed: Array<{ job: Job; x: number; y: number }> = [];
+            // One instance that cannot be drawn (a tainted or broken source,
+            // say) does not take the batch down: the rest still goes out,
+            // and that one keeps its previous pixels and is handed to its
+            // fallback. Its blurred scene may be half-prepared, so it is
+            // released rather than trusted.
+            const reject = (job: Job): void => {
+              releaseScene(job.record);
+              rejected.push(job.record);
+            };
+
+            // Every blurred scene first, then every glass pass. The blur
+            // passes render into textures; run between two instances' glass
+            // passes they would split the drawing into the shared canvas
+            // into one render pass per instance, and each split makes the
+            // GPU store the canvas and load it back.
+            const prepared: Array<{ job: Job; x: number; y: number; scene: BlurredScene }> = [];
+            // Nobody in this chunk loses a scene to make room for another's.
+            for (const { index } of chunk.placements) pinnedScenes.add(jobs[index].record);
             for (const { index, x, y } of chunk.placements) {
               const job = jobs[index];
               try {
-                drawJob(r, job, x, y);
-                placed.push({ job, x, y });
+                prepared.push({ job, x, y, scene: prepareScene(r, job) });
               } catch {
-                // One instance's scene could not be drawn (a tainted or
-                // broken source, say). The rest of the batch still goes out;
-                // this one keeps its previous pixels and is handed to its
-                // fallback. Its blurred scene may be half-prepared, so it is
-                // released rather than trusted.
-                releaseScene(job.record);
-                rejected.push(job.record);
+                reject(job);
               }
             }
+            const placed: Array<{ job: Job; x: number; y: number }> = [];
+            for (const { job, x, y, scene } of prepared) {
+              try {
+                drawJob(r, job, scene, x, y);
+                placed.push({ job, x, y });
+              } catch {
+                reject(job);
+              }
+            }
+            // The scenes are read; the chunk may go back under its budget.
+            pinnedScenes.clear();
+            trimScenes();
 
             // Mid-flush loss check BEFORE touching the visible canvases: if
             // the context died, the GL draws silently no-oped and the shared
