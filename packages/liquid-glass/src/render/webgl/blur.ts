@@ -1,5 +1,9 @@
+/// <reference path="../shaders/glsl.d.ts" />
 import type { WebglGlassDrawInput, WebglGlassSceneSource } from "../contract";
 import { addGlassStageTime, glassNow } from "../../scene/perf-stats";
+import blurFragment from "../shaders/blur.frag.glsl?raw";
+import downsampleFragment from "../shaders/downsample.frag.glsl?raw";
+import { shaderSource } from "../shaders/source";
 
 /**
  * The blur stage of the WebGL glass pipeline: turns a scene source (image,
@@ -91,104 +95,11 @@ export const MAX_BLUR_PAIRS = 16;
  */
 export const MAX_BLUR_TAPS = 33;
 
-/**
- * Downsample pass: fits the source into the cell grid. Each cell is the
- * average of the source texels around its centre, weighted by a tent that
- * reaches `u_reach` texels either side (the spacing between cells, and never
- * less than one texel, where the tent IS bilinear filtering). Texels are read
- * two at a time: a pair's weights are folded into one bilinear fetch placed
- * between them. `u_cells` cells cover the scene, with `u_pad` more on every
- * side; reads are clamped to `u_borderMin`..`u_borderMax`, the scene's
- * outermost pixels in source texels.
- */
-export const DOWNSAMPLE_FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision highp float;
-uniform sampler2D u_source;
-uniform vec2 u_cells;
-uniform vec2 u_pad;
-uniform vec2 u_uvScale;
-uniform vec2 u_uvOffset;
-uniform vec2 u_sourceSize;
-uniform vec2 u_borderMin;
-uniform vec2 u_borderMax;
-uniform vec2 u_reach;
-uniform vec2 u_pairs;
-out vec4 o_color;
+/** Fits the source into the cell grid (`../shaders/downsample.frag.glsl`). */
+export const DOWNSAMPLE_FRAGMENT_SHADER_SOURCE = shaderSource(downsampleFragment, { MAX_DOWNSAMPLE_PAIRS });
 
-// Tent weight of the texel with index \`texel\` (its centre is half a texel on).
-float tent(float texel, float centre, float reach) {
-  return max(0.0, 1.0 - abs(texel + 0.5 - centre) / reach);
-}
-
-void main() {
-  // Cell centre in source texels, from the exact pixel centre. The first
-  // u_pad cells lie before the scene's edge (and as many after its far edge).
-  vec2 centre = (((gl_FragCoord.xy - u_pad) / u_cells) * u_uvScale + u_uvOffset) * u_sourceSize;
-  // First texel the tent can touch.
-  vec2 first = floor(centre - u_reach + 0.5);
-  int pairsX = int(u_pairs.x);
-  int pairsY = int(u_pairs.y);
-  vec4 acc = vec4(0.0);
-  float total = 0.0;
-  for (int j = 0; j < ${MAX_DOWNSAMPLE_PAIRS}; j += 1) {
-    if (j >= pairsY) break;
-    float y = first.y + float(j) * 2.0;
-    float nearY = tent(y, centre.y, u_reach.y);
-    float farY = tent(y + 1.0, centre.y, u_reach.y);
-    float weightY = nearY + farY;
-    if (weightY <= 0.0) continue;
-    // Reads past the scene's border pixels land on them (edge repeat).
-    float v = clamp(y + 0.5 + farY / weightY, u_borderMin.y, u_borderMax.y) / u_sourceSize.y;
-    for (int i = 0; i < ${MAX_DOWNSAMPLE_PAIRS}; i += 1) {
-      if (i >= pairsX) break;
-      float x = first.x + float(i) * 2.0;
-      float nearX = tent(x, centre.x, u_reach.x);
-      float farX = tent(x + 1.0, centre.x, u_reach.x);
-      float weightX = nearX + farX;
-      if (weightX <= 0.0) continue;
-      float u = clamp(x + 0.5 + farX / weightX, u_borderMin.x, u_borderMax.x) / u_sourceSize.x;
-      acc += textureLod(u_source, vec2(u, v), 0.0) * (weightX * weightY);
-      total += weightX * weightY;
-    }
-  }
-  o_color = acc / max(total, 1e-6);
-}
-`;
-
-/**
- * One direction of the separable Gaussian over the cell grid. Output pixel
- * (x, y) reads source texel (x, y) and its neighbours along `u_direction`;
- * `u_offsets[i]` (in texels) sits between two texels so one bilinear fetch
- * reads both with the right weights. Coordinates are clamped to
- * `u_uvMin`..`u_uvMax`, the centres of the outermost texels in use, which is
- * CLAMP_TO_EDGE for a source that only fills part of its texture (the shared
- * scratch buffer).
- */
-export const BLUR_FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision highp float;
-uniform sampler2D u_source;
-uniform vec2 u_texel;
-uniform vec2 u_uvMin;
-uniform vec2 u_uvMax;
-uniform vec2 u_direction;
-uniform float u_offsets[${MAX_BLUR_PAIRS + 1}];
-uniform float u_weights[${MAX_BLUR_PAIRS + 1}];
-uniform int u_taps;
-out vec4 o_color;
-void main() {
-  vec2 uv = gl_FragCoord.xy * u_texel;
-  vec4 acc = textureLod(u_source, uv, 0.0) * u_weights[0];
-  for (int i = 1; i < ${MAX_BLUR_PAIRS + 1}; i += 1) {
-    if (i >= u_taps) break;
-    vec2 offset = u_direction * u_offsets[i];
-    acc += (
-      textureLod(u_source, clamp(uv + offset, u_uvMin, u_uvMax), 0.0) +
-      textureLod(u_source, clamp(uv - offset, u_uvMin, u_uvMax), 0.0)
-    ) * u_weights[i];
-  }
-  o_color = acc;
-}
-`;
+/** One direction of the separable Gaussian over the cell grid (`../shaders/blur.frag.glsl`). */
+export const BLUR_FRAGMENT_SHADER_SOURCE = shaderSource(blurFragment, { MAX_BLUR_PAIRS });
 
 export interface GaussianBlurKernel {
   /**

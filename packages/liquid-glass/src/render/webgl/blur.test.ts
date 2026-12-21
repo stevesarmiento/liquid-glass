@@ -423,11 +423,15 @@ describe("blur shader sources", () => {
   });
 
   it("size the kernel arrays and loops from the pair limits", () => {
-    expect(BLUR_FRAGMENT_SHADER_SOURCE).toContain(`u_offsets[${MAX_BLUR_PAIRS + 1}]`);
-    expect(BLUR_FRAGMENT_SHADER_SOURCE).toContain(`u_weights[${MAX_BLUR_PAIRS + 1}]`);
-    expect(BLUR_FRAGMENT_SHADER_SOURCE).toContain(`i < ${MAX_BLUR_PAIRS + 1}`);
-    expect(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE).toContain(`i < ${MAX_DOWNSAMPLE_PAIRS}`);
-    expect(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE).toContain(`j < ${MAX_DOWNSAMPLE_PAIRS}`);
+    // The limits reach the shaders as #defines, so they cannot drift from
+    // the kernels built in TypeScript.
+    expect(BLUR_FRAGMENT_SHADER_SOURCE).toContain(`#define MAX_BLUR_PAIRS ${MAX_BLUR_PAIRS}\n`);
+    expect(BLUR_FRAGMENT_SHADER_SOURCE).toContain("u_offsets[MAX_BLUR_PAIRS + 1]");
+    expect(BLUR_FRAGMENT_SHADER_SOURCE).toContain("u_weights[MAX_BLUR_PAIRS + 1]");
+    expect(BLUR_FRAGMENT_SHADER_SOURCE).toContain("i <= MAX_BLUR_PAIRS;");
+    expect(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE).toContain(`#define MAX_DOWNSAMPLE_PAIRS ${MAX_DOWNSAMPLE_PAIRS}\n`);
+    expect(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE).toContain("i < MAX_DOWNSAMPLE_PAIRS;");
+    expect(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE).toContain("j < MAX_DOWNSAMPLE_PAIRS;");
   });
 
   it("never sample with implicit derivatives (every read is inside a loop or beside one)", () => {
