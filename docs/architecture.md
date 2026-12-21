@@ -110,6 +110,23 @@ Glass cost scales with animated pixels, not element count. The invariants:
   shows its surface without refraction. `preloadLiquidGlass()` starts the
   same work before the first component mounts. Firefox cannot report
   progress and builds on the spot.
+- **The glass pass runs the shader its shape needs.** The shaders are `.glsl`
+  files under `render/shaders/`, with `#define`s written in front by
+  `shaderSource()`. `glass.frag.glsl` builds twice: `MERGED 0` for a rounded
+  rect (under half the code, 12 uniforms), `MERGED 1` for merged shapes with
+  their chrome and shadow (38 uniforms). `render/webgl/glass-programs.ts`
+  owns the two programs. The shared compositor builds the rect one with the
+  blur programs and, where builds run in the background, the merged one
+  alongside; elsewhere, and in a standalone renderer, the second program is
+  built when a draw first needs it (`prepare()` reports whether it is
+  there). Chroma 0 is a branch on a uniform, not a third program: the shader
+  then reads the backdrop once instead of three times, which takes effect the
+  moment the quality governor drops chroma.
+- **State that did not change is not sent.** Each glass program remembers the
+  last value of every uniform and skips the call when it is the same, so a
+  repeated draw sends none and a moved lens sends two or three. Within a
+  flush the compositor binds the canvas once for all its glass passes, not
+  once per pass; in Firefox that bind cost more than the rest of the pass.
 - **Press tweens** quantize the glow term
   (`boostLens({ glowSteps })`) so a press touches a bounded set of cached maps
   while scale stays continuous via uniforms.

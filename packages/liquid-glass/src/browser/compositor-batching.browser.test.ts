@@ -6,6 +6,7 @@ import {
   setGlassGpuTimingEnabled,
   type GlassCompositor,
 } from "../render/compositor";
+import { GLASS_PROGRAM_KINDS } from "../render/webgl/shaders";
 import { getGlassPerfSnapshot, resetGlassPerfCounters } from "../scene/perf-stats";
 import { makeRectInput, makeScene, makeSolidScene, pixelGuardFixtures } from "./fixtures";
 import { diffPixels, pixelAt, readCanvas, type PixelGrid } from "./pixels";
@@ -32,10 +33,11 @@ async function create(
   canvas = makeSharedCanvas(kind),
   options: { maxBlurredSceneBytes?: number } = {},
 ): Promise<GlassCompositor> {
-  compositor = createGlassCompositor({ canvas, ...options });
-  if (!compositor) throw new Error("compositor unavailable in the test browser");
   // These tests are about batching, not startup (startup.browser.test.ts):
-  // begin with the shader programs built.
+  // begin with the shader programs built, the merged one included (by
+  // default it is built when a merged shape first needs it).
+  compositor = createGlassCompositor({ canvas, glassPrograms: GLASS_PROGRAM_KINDS, ...options });
+  if (!compositor) throw new Error("compositor unavailable in the test browser");
   expect(await compositor.whenReady()).toBe(true);
   return compositor;
 }
@@ -612,9 +614,12 @@ describe("batched compositor — default shared canvas", () => {
       shared.destroy();
       return grids;
     };
-    const offscreen = await render(createGlassCompositor()!);
-    const dom = await render(createGlassCompositor({ canvas: document.createElement("canvas") })!);
-    fixtures.forEach(({ label }, index) => {
+    const glassPrograms = GLASS_PROGRAM_KINDS;
+    const offscreen = await render(createGlassCompositor({ glassPrograms })!);
+    const dom = await render(createGlassCompositor({ canvas: document.createElement("canvas"), glassPrograms })!);
+    fixtures.forEach(({ label, input }, index) => {
+      // Both drew: two canvases nothing was drawn to would match as well.
+      expectSamePixels(renderReference(input), offscreen[index], `${label}, offscreen`);
       const diff = diffPixels(offscreen[index], dom[index], 0);
       expect(diff.sameSize, label).toBe(true);
       expect(diff.maxDelta, label).toBe(0);

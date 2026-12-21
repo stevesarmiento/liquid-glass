@@ -1,3 +1,12 @@
+// The glass pass. One file, two programs: TypeScript compiles it once with
+// MERGED 0 and once with MERGED 1 (see glassFragmentSource in
+// ../webgl/shaders.ts), and each program holds only what its draws use.
+//
+//   MERGED 0: the mask is one rounded rectangle and there is no chrome. This
+//             is what every component-local glass node draws with.
+//   MERGED 1: the mask is the signed distance a merged multi-lens map carries
+//             in its alpha channel, and the "chrome" (tint, glow, border, rim
+//             highlight, drop shadow) is drawn from that same distance.
 precision highp float;
 uniform sampler2D u_scene;
 uniform sampler2D u_map;
@@ -12,15 +21,15 @@ uniform vec2 u_viewportSize;
 uniform vec4 u_outputRect;
 uniform vec2 u_lensOrigin;
 uniform vec2 u_lensSize;
-uniform float u_radius;
 uniform vec2 u_ratio;
+// Displacement scale of the red, green and blue channel (equal when there is
+// no chromatic separation).
 uniform vec3 u_chromaScale;
-// 0 = rounded-rect SDF mask, 1 = merged map alpha-encoded SDF mask + chrome.
-uniform int u_maskMode;
+#if MERGED
 // Half-range (px) of the signed-distance band encoded in the merged map's
 // alpha channel: d = (0.5 - alpha) * 2 * u_alphaDistRange (d < 0 inside).
 uniform float u_alphaDistRange;
-// Chrome (merged mode only; zero alphas / zero strength make it a no-op).
+// Chrome (zero alphas / zero strength make it a no-op).
 uniform vec4 u_tintColor;        // straight (non-premultiplied) alpha
 uniform vec4 u_borderColor;      // straight alpha
 uniform float u_borderWidth;     // px, inward from the blob edge
@@ -30,7 +39,7 @@ uniform vec2 u_lightDir;         // CSS-space unit vector toward the light
 uniform float u_highlightSpread; // ~0..1, larger = wider angular lobe
 uniform float u_highlightCore;   // 0..1, tighter boosted core lobe
 uniform vec2 u_highlightAniso;   // width/height stretch of the lobe (1,1 = round)
-// Interior highlight glow (merged mode only): per-lens replica of the CSS
+// Interior highlight glow: per-lens replica of the CSS
 // chrome's background radial-gradient + blurred ::before hot-spot. Lens
 // rects are (center.xy, half.xy) in region px; count 0 (or glow alpha 0)
 // disables the glow entirely.
@@ -41,7 +50,7 @@ uniform vec2 u_glowAnchor;       // gradient anchor as fractions of the lens box
 uniform vec2 u_glowRadii;        // gradient radii as fractions of lens w/h
 uniform float u_glowRotation;    // hot-spot rotation in radians (CSS clockwise)
 uniform float u_saturation;      // backdrop saturation; 1 = no-op
-// Press illumination (merged mode only): a uniform brightness lift inside
+// Press illumination: a uniform brightness lift inside
 // the blob ("the light turns on") plus a pointer-anchored interior light.
 // Both are evaluated inside the blob mask, so they are clipped by (and
 // morph with) the deformed glass, unlike a DOM overlay.
@@ -52,12 +61,22 @@ uniform float u_innerLightRadius; // falloff radius in px
 uniform vec4 u_shadowColor;      // straight alpha; a = 0 disables the shadow
 uniform vec2 u_shadowOffset;     // CSS px offset the shadow is cast toward
 uniform float u_shadowBlur;      // px fade of the shadow past the blob edge
+#else
+uniform float u_radius;
+#endif
 out vec4 o_color;
 
+#if !MERGED
 // Same SDF as the engine's roundedRectSdf (src/engine/ts-engine.ts).
 float roundedRectSdf(vec2 p, vec2 halfSize, float radius) {
   vec2 q = abs(p) - halfSize + radius;
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+}
+#endif
+
+// Where the scene position `cssPos` (CSS px) is in u_scene.
+vec2 sceneUv(vec2 cssPos) {
+  return clamp(cssPos / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw;
 }
 
 void main() {
@@ -70,48 +89,60 @@ void main() {
   // coordinates run top-down, so flip y once here.
   vec2 cssPos = u_viewportOrigin + vec2(uv.x, 1.0 - uv.y) * u_viewportSize;
   vec2 local = cssPos - u_lensOrigin;
-  vec2 halfSize = u_lensSize * 0.5;
-  // Compute the rect SDF mask unconditionally so fwidth stays in uniform
-  // control flow; u_maskMode then selects rect SDF vs map alpha coverage.
-  float sdf = roundedRectSdf(local - halfSize, halfSize, u_radius);
-  float aa = max(fwidth(sdf), 1e-4);
-  float rectMask = clamp(0.5 - sdf / aa, 0.0, 1.0);
   vec2 mapUv = clamp(local / u_lensSize, 0.0, 1.0);
   vec4 mapTexel = texture(u_map, mapUv);
+  // Every derivative below is taken before the first divergent branch, so
+  // it stays in uniform control flow.
+#if MERGED
   // Merged maps encode a signed-distance band in alpha (region px units).
   float d = (0.5 - mapTexel.a) * (2.0 * u_alphaDistRange);
-  // All derivatives are taken before any divergent branch so they stay in
-  // uniform control flow (mode 0 simply ignores them).
   float dAa = clamp(fwidth(d), 0.5, 2.0);
   // CSS-space SDF gradient: window y runs opposite to CSS y, so flip dFdy.
   vec2 dGrad = vec2(dFdx(d), -dFdy(d));
-  float blobMask = 1.0 - smoothstep(0.0, dAa, d);
-  float mask = u_maskMode == 1 ? blobMask : rectMask;
-  // Drop shadow (merged mode only): decode the blob distance at the point
-  // the shadow is cast from and fade it over the blur radius. Beyond the
-  // alpha band the decoded distance saturates at +u_alphaDistRange, so the
-  // controller caps |offset| + blur to the band range. The blur edge is kept
-  // strictly positive so a zero-blur (no-chrome) draw stays NaN-free.
+  float mask = 1.0 - smoothstep(0.0, dAa, d);
+  // Drop shadow: decode the blob distance at the point the shadow is cast
+  // from and fade it over the blur radius. Beyond the alpha band the decoded
+  // distance saturates at +u_alphaDistRange, so the controller caps
+  // |offset| + blur to the band range. The blur edge is kept strictly
+  // positive so a zero-blur (no-chrome) draw stays NaN-free.
   vec2 shadowUv = clamp((local - u_shadowOffset) / u_lensSize, 0.0, 1.0);
   float dShadow = (0.5 - texture(u_map, shadowUv).a) * (2.0 * u_alphaDistRange);
-  float shadowAlpha = u_maskMode == 1
-    ? u_shadowColor.a * (1.0 - smoothstep(-u_shadowBlur * 0.25, max(u_shadowBlur, 1e-3), dShadow))
-    : 0.0;
+  float shadowAlpha =
+    u_shadowColor.a * (1.0 - smoothstep(-u_shadowBlur * 0.25, max(u_shadowBlur, 1e-3), dShadow));
   if (mask <= 0.0) {
-    // Premultiplied shadow only (zero everywhere in mode 0).
+    // Premultiplied shadow only.
     o_color = vec4(u_shadowColor.rgb * shadowAlpha, shadowAlpha);
     return;
   }
+#else
+  vec2 halfSize = u_lensSize * 0.5;
+  float sdf = roundedRectSdf(local - halfSize, halfSize, u_radius);
+  float aa = max(fwidth(sdf), 1e-4);
+  float mask = clamp(0.5 - sdf / aa, 0.0, 1.0);
+  if (mask <= 0.0) {
+    o_color = vec4(0.0);
+    return;
+  }
+#endif
   vec2 displacement = (mapTexel.rg - 0.5) * u_ratio;
   vec3 color;
-  color.r = texture(u_scene, clamp((cssPos + displacement * u_chromaScale.r) / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw).r;
-  color.g = texture(u_scene, clamp((cssPos + displacement * u_chromaScale.g) / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw).g;
-  color.b = texture(u_scene, clamp((cssPos + displacement * u_chromaScale.b) / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw).b;
+  if (u_chromaScale.r == u_chromaScale.b) {
+    // No chromatic separation (chroma 0, which is also what the quality
+    // governor falls back to): the three channels refract alike, so one read
+    // of the scene gives all of them. The branch is on a uniform, so every
+    // pixel of a draw takes the same side.
+    color = texture(u_scene, sceneUv(cssPos + displacement * u_chromaScale.b)).rgb;
+  } else {
+    color.r = texture(u_scene, sceneUv(cssPos + displacement * u_chromaScale.r)).r;
+    color.g = texture(u_scene, sceneUv(cssPos + displacement * u_chromaScale.g)).g;
+    color.b = texture(u_scene, sceneUv(cssPos + displacement * u_chromaScale.b)).b;
+  }
   // Match render-utils specularAlpha: min(0.52, max(0, b*255 - 128) / 127 * 0.52).
   float spec = clamp((mapTexel.b * 255.0 - 128.0) / 127.0, 0.0, 1.0);
   float specAlpha = min(0.52, spec * 0.52);
   color = mix(color, vec3(1.0), specAlpha);
-  if (u_maskMode == 1) {
+#if MERGED
+  {
     // Backdrop saturation (the CSS chrome's backdrop-filter: saturate(...)),
     // applied to the refracted scene before tint compositing. Rec. 709 luma.
     float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
@@ -204,4 +235,8 @@ void main() {
   // Premultiplied-alpha output: glass over the drop shadow.
   float outAlpha = mask + shadowAlpha * (1.0 - mask);
   o_color = vec4(color * mask + u_shadowColor.rgb * shadowAlpha * (1.0 - mask), outAlpha);
+#else
+  // Premultiplied-alpha output.
+  o_color = vec4(color * mask, mask);
+#endif
 }

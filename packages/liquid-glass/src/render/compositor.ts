@@ -33,7 +33,9 @@ import {
   type GlResources,
   type PendingResources,
 } from "./webgl/renderer";
+import { glassProgramsSettled, requestGlassProgram, requireGlassProgram } from "./webgl/glass-programs";
 import { pollUntil } from "./webgl/programs";
+import { GLASS_PROGRAM_KINDS, glassProgramKind, type GlassProgramKind } from "./webgl/shaders";
 
 /**
  * Shared glass compositor: ONE WebGL2 context per page for every
@@ -67,7 +69,10 @@ import { pollUntil } from "./webgl/programs";
  * - one set of programs / VAO / quad / blur scratch buffer for the whole
  *   page, built in the background where the browser allows it (see
  *   webgl/programs.ts): instances updated before the programs are done wait
- *   in the queue and keep showing what they showed;
+ *   in the queue and keep showing what they showed. The glass pass has one
+ *   program per mask mode; the rect one is built with the compositor (it is
+ *   what every glass node draws with), the merged one by the first instance
+ *   that asks for it, which waits the same way;
  * - every instance keeps its OWN blurred scene, so an instance whose backdrop
  *   did not change skips the upload and the blur however many other
  *   instances were drawn in between (one shared target made every instance
@@ -156,7 +161,8 @@ export interface GlassCompositor {
    * Draws every queued instance now. Runs by itself in a microtask after
    * `update()`; call it only when the pixels are needed before the current
    * task ends. If the shader programs are still building, this waits for
-   * them (the microtask flush does not: it leaves the instances queued).
+   * them (the microtask flush does not: it leaves the instances queued, and
+   * likewise an instance whose mask mode needs a program not built yet).
    */
   flush(): void;
   /** @internal */
@@ -202,6 +208,13 @@ export interface CreateGlassCompositorOptions {
    * (default 64 MB). The test seam for eviction.
    */
   maxBlurredSceneBytes?: number;
+  /**
+   * @internal Glass programs to build with the compositor; the others are
+   * built when an instance first needs them. Default: the rect one, and
+   * where the browser builds in the background the rest as well (started
+   * alongside, without readiness waiting for them).
+   */
+  glassPrograms?: readonly GlassProgramKind[];
 }
 
 let gpuTimingEnabled = false;
@@ -250,6 +263,8 @@ export function createGlassCompositor(
   /** A resource build still in progress (see webgl/programs.ts). */
   let pending: PendingResources | null = null;
   let stopPolling: (() => void) | null = null;
+  /** Stops waiting for a glass program an instance asked for (see `awaitingProgram`). */
+  let stopProgramPolling: (() => void) | null = null;
   /** `whenReady()` callers waiting for the build in progress. */
   let readyWaiters: Array<(ready: boolean) => void> = [];
   let contextLost = false;
@@ -259,6 +274,12 @@ export function createGlassCompositor(
   const instances = new Set<InstanceRecord>();
   /** Instances waiting for the next flush, in the order they first asked. */
   const dirty = new Set<InstanceRecord>();
+  /**
+   * Instances whose draw needs a glass program that is still building. They
+   * are not in `dirty` (a flush would find the program missing again and
+   * again); they go back in when the program is done.
+   */
+  const awaitingProgram = new Set<InstanceRecord>();
   let flushScheduled = false;
   let flushing = false;
   const lossTimestamps: number[] = [];
@@ -291,6 +312,7 @@ export function createGlassCompositor(
     if (failed) return;
     failed = true;
     dirty.clear();
+    awaitingProgram.clear();
     answerReady(false);
     for (const record of instances) record.target.onFallback?.();
   };
@@ -298,7 +320,37 @@ export function createGlassCompositor(
   const dropBuild = (): void => {
     stopPolling?.();
     stopPolling = null;
+    stopProgramPolling?.();
+    stopProgramPolling = null;
     pending = null;
+  };
+
+  /**
+   * Watches the glass programs still building. Once the browser reports
+   * them done they are taken into use (which no longer waits), and the
+   * instances in `awaitingProgram` are drawn.
+   */
+  const pollPrograms = (): void => {
+    const r = resources;
+    if (stopProgramPolling || !r) return;
+    stopProgramPolling = pollUntil(() => {
+      // Resources replaced or gone (context loss, destroy): not this poll's to finish.
+      if (resources !== r) return true;
+      if (!glassProgramsSettled(r.glass)) return false;
+      stopProgramPolling = null;
+      for (const kind of GLASS_PROGRAM_KINDS) {
+        if (!r.glass.building[kind]) continue;
+        try {
+          requestGlassProgram(gl, r.glass, kind);
+        } catch {
+          // Remembered in `r.glass`: an instance that needs it is sent to its fallback.
+        }
+      }
+      for (const record of awaitingProgram) dirty.add(record);
+      awaitingProgram.clear();
+      drain(false);
+      return true;
+    });
   };
 
   /**
@@ -308,13 +360,18 @@ export function createGlassCompositor(
    * Throws when the build cannot start, or fails on the spot.
    */
   const beginBuild = (): void => {
-    const build = beginResources(gl);
+    const build = beginResources(gl, options.glassPrograms);
     if (!build.parallel) {
       resources = build.finish();
       answerReady(true);
       return;
     }
     pending = build;
+    // A background build costs the main thread nothing, so have the other
+    // glass programs built now too: a merged shape (a dropdown) then draws
+    // as soon as a rect one would. Where building blocks, they are left
+    // until a shape needs one.
+    if (!options.glassPrograms) for (const kind of GLASS_PROGRAM_KINDS) build.wantGlassProgram(kind);
     stopPolling = pollUntil(() => {
       if (!build.isComplete()) return false;
       if (settle()) drain(false);
@@ -335,6 +392,8 @@ export function createGlassCompositor(
       return false;
     }
     answerReady(true);
+    // A glass program started alongside may still be building.
+    if (Object.keys(resources.glass.building).length > 0) pollPrograms();
     return true;
   };
 
@@ -346,6 +405,8 @@ export function createGlassCompositor(
     // A build in progress died with the context; a restore starts another.
     dropBuild();
     answerReady(false);
+    // The restore handler queues every instance again.
+    awaitingProgram.clear();
     mapTextures = new Map();
     // The blurred scenes died with the context: forget them without deleting.
     for (const record of sceneOwners) {
@@ -605,14 +666,25 @@ export function createGlassCompositor(
     return scene;
   }
 
-  /** Draws one job's glass pass into its rectangle of the shared canvas. */
-  function drawJob(r: GlResources, job: Job, scene: BlurredScene, x: number, yTop: number): void {
+  /**
+   * Draws one job's glass pass into its rectangle of the shared canvas.
+   * `canvasBound`: a glass pass was the last thing drawn (see GlassPassTarget).
+   */
+  function drawJob(
+    r: GlResources,
+    job: Job,
+    scene: BlurredScene,
+    x: number,
+    yTop: number,
+    canvasBound: boolean,
+  ): void {
     drawGlassPass(gl, r, job.input, job.viewport, job.outW, job.outH, {
       mapTexture: getMapTexture(job.input.map),
       scene,
       originX: x,
       // GL window coordinates run bottom-up; the layout is top-down.
       originY: glCanvas.height - yTop - job.outH,
+      canvasBound,
     });
   }
 
@@ -656,15 +728,23 @@ export function createGlassCompositor(
   function drain(wait: boolean): void {
     flushScheduled = false;
     // A flush never nests (onFallback handlers may call back into update()).
-    if (flushing || dirty.size === 0) return;
+    if (flushing) return;
+    // A flush that waits also draws the instances waiting for a program.
+    if (wait && awaitingProgram.size > 0) {
+      for (const record of awaitingProgram) dirty.add(record);
+      awaitingProgram.clear();
+    }
+    if (dirty.size === 0) return;
     if (destroyed || failed) {
       dirty.clear();
+      awaitingProgram.clear();
       return;
     }
     // While the context is lost nothing can be drawn; the restore handler
     // re-renders every instance from its stored input.
     if (isLost()) {
       dirty.clear();
+      awaitingProgram.clear();
       return;
     }
     if (pending) {
@@ -684,10 +764,29 @@ export function createGlassCompositor(
       for (const record of dirty) {
         if (record.destroyed || !record.lastInput) continue;
         const job = planJob(record, record.lastInput);
-        if (job) jobs.push(job);
-        else rejected.push(record);
+        if (!job) {
+          rejected.push(record);
+          continue;
+        }
+        // The glass program of this draw's mask mode may not exist yet. A
+        // flush that must not wait leaves the instance as it is until the
+        // program is built; one that does not build sends it to its fallback.
+        const kind = glassProgramKind(job.input.maskMode);
+        try {
+          if (wait) requireGlassProgram(gl, r.glass, kind);
+          else if (!requestGlassProgram(gl, r.glass, kind)) {
+            awaitingProgram.add(record);
+            continue;
+          }
+        } catch {
+          rejected.push(record);
+          continue;
+        }
+        awaitingProgram.delete(record);
+        jobs.push(job);
       }
       dirty.clear();
+      if (awaitingProgram.size > 0) pollPrograms();
 
       if (jobs.length > 0) {
         const chunks = packShelves(
@@ -732,7 +831,9 @@ export function createGlassCompositor(
             const placed: Array<{ job: Job; x: number; y: number }> = [];
             for (const { job, x, y, scene } of prepared) {
               try {
-                drawJob(r, job, scene, x, y);
+                // After the chunk's first glass pass the canvas stays the
+                // draw target: nothing between two passes binds another.
+                drawJob(r, job, scene, x, y, placed.length > 0);
                 placed.push({ job, x, y });
               } catch {
                 reject(job);
@@ -825,7 +926,11 @@ export function createGlassCompositor(
       return {
         update(input) {
           record.lastInput = input;
-          return enqueue(record, input);
+          const queued = enqueue(record, input);
+          // Still building: have this draw's glass program built alongside
+          // the rest, rather than started once they are done.
+          if (queued) pending?.wantGlassProgram(glassProgramKind(input.maskMode));
+          return queued;
         },
         invalidate() {
           return record.lastInput ? enqueue(record, record.lastInput) : false;
@@ -835,6 +940,7 @@ export function createGlassCompositor(
           record.lastInput = null;
           instances.delete(record);
           dirty.delete(record);
+          awaitingProgram.delete(record);
           releaseScene(record);
         },
       };
@@ -844,6 +950,7 @@ export function createGlassCompositor(
       if (destroyed) return;
       destroyed = true;
       dirty.clear();
+      awaitingProgram.clear();
       pending?.cancel();
       dropBuild();
       answerReady(false);

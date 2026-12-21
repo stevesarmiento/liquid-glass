@@ -7,9 +7,10 @@ import {
   type GlassCompositor,
 } from "../render/compositor";
 import { createWebglGlassRenderer, type WebglGlassRenderer } from "../render/webgl/renderer";
+import { GLASS_PROGRAM_KINDS, type GlassProgramKind } from "../render/webgl/shaders";
 import { getGlassPerfSnapshot, resetGlassPerfCounters } from "../scene/perf-stats";
 import { preloadLiquidGlass } from "../scene/preload";
-import { makeRectInput, pixelGuardFixtures } from "./fixtures";
+import { makeMergedInput, makeRectInput, pixelGuardFixtures } from "./fixtures";
 import { diffPixels, pixelAt, readCanvas, type PixelGrid } from "./pixels";
 import { renderReference } from "./reference";
 
@@ -79,11 +80,39 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function create(canvas?: HTMLCanvasElement | OffscreenCanvas): GlassCompositor {
-  compositor = createGlassCompositor(canvas ? { canvas } : {});
+function create(
+  canvas?: HTMLCanvasElement | OffscreenCanvas,
+  glassPrograms?: readonly GlassProgramKind[],
+): GlassCompositor {
+  compositor = createGlassCompositor({ ...(canvas ? { canvas } : {}), ...(glassPrograms ? { glassPrograms } : {}) });
   if (!compositor) throw new Error("compositor unavailable in the test browser");
   return compositor;
 }
+
+/** Counts the shader programs created, on every WebGL2 context. */
+function countPrograms(): { count: () => number } {
+  let created = 0;
+  const createProgram = WebGL2RenderingContext.prototype.createProgram;
+  vi.spyOn(WebGL2RenderingContext.prototype, "createProgram").mockImplementation(function (
+    this: WebGL2RenderingContext,
+  ) {
+    created += 1;
+    return createProgram.call(this);
+  });
+  return { count: () => created };
+}
+
+/** Waits, a task at a time, for something the browser does in the background. */
+async function until(done: () => boolean, what: string): Promise<void> {
+  const started = performance.now();
+  while (!done()) {
+    if (performance.now() - started > 5000) throw new Error(`timed out waiting for ${what}`);
+    await nextTask();
+  }
+}
+
+/** A canvas nothing has drawn to yet still has the size every canvas starts with. */
+const untouched = (canvas: HTMLCanvasElement): boolean => canvas.width === 300 && canvas.height === 150;
 
 describe(`startup (${parallel ? "programs build in the background" : "no parallel shader compile here"})`, () => {
   it("a new compositor does not wait for the compiler, and draws what was queued once the programs are done", async () => {
@@ -117,7 +146,9 @@ describe(`startup (${parallel ? "programs build in the background" : "no paralle
     const fixtures = pixelGuardFixtures().map(([label, build]) => ({ label, input: build() }));
     const references = fixtures.map(({ input }) => renderReference(input));
     resetGlassPerfCounters();
-    const shared = create();
+    // The screen has merged shapes on it, and the one flush is the point:
+    // build their program with the rest (by default it is built on demand).
+    const shared = create(undefined, GLASS_PROGRAM_KINDS);
     const targets = fixtures.map(() => document.createElement("canvas"));
     fixtures.forEach(({ input }, index) => {
       expect(shared.register({ canvas: targets[index] }).update(input)).toBe(true);
@@ -236,6 +267,186 @@ describe(`startup (${parallel ? "programs build in the background" : "no paralle
     expect(onFallback).not.toHaveBeenCalled();
   });
 
+  describe("the merged glass program, by default", () => {
+    it("is built alongside the first three where builds run in the background, and on first need elsewhere", async () => {
+      const input = makeMergedInput({ pixelRatio: 2 });
+      const reference = renderReference(input);
+      const programs = countPrograms();
+      const reads = countBlockingReads();
+      const shared = create();
+      // Started with the compositor, with nothing waited for.
+      expect(programs.count()).toBe(parallel ? 4 : 3);
+      if (parallel) expect(reads.count()).toBe(0);
+      expect(await shared.whenReady()).toBe(true);
+      // Ready is about the first three: one read each.
+      expect(reads.count()).toBe(3);
+
+      const target = document.createElement("canvas");
+      const onFallback = vi.fn();
+      shared.register({ canvas: target, onFallback }).update(input);
+      await Promise.resolve();
+      // Usually built by now; if not, the shape is drawn when it is.
+      await until(() => !untouched(target), "the merged program");
+      expectSamePixels(reference, readCanvas(target), "merged shape");
+      expect(programs.count()).toBe(4);
+      expect(reads.count()).toBe(4);
+      expect(onFallback).not.toHaveBeenCalled();
+    });
+
+    it("a dropdown mounted with the page draws exactly, whichever of its program and its first update comes first", async () => {
+      const rect = makeRectInput({ pixelRatio: 2, seed: 14 });
+      const merged = makeMergedInput({ pixelRatio: 2 });
+      const rectReference = renderReference(rect);
+      const mergedReference = renderReference(merged);
+      resetGlassPerfCounters();
+      const shared = create();
+      const rectTarget = document.createElement("canvas");
+      const mergedTarget = document.createElement("canvas");
+      shared.register({ canvas: rectTarget }).update(rect);
+      shared.register({ canvas: mergedTarget }).update(merged);
+      await shared.whenReady();
+      await Promise.resolve();
+      expectSamePixels(rectReference, readCanvas(rectTarget), "rect shape");
+      await until(() => !untouched(mergedTarget), "the merged program");
+      expectSamePixels(mergedReference, readCanvas(mergedTarget), "merged shape");
+      expectSamePixels(rectReference, readCanvas(rectTarget), "rect shape, afterwards");
+    });
+  });
+
+  describe("a compositor started with the rect program only builds the merged one when a shape first needs it", () => {
+    const RECT_ONLY = ["rect"] as const;
+
+    it("starts with three programs; the fourth is built without waiting and its shape drawn exactly", async () => {
+      const input = makeMergedInput({ pixelRatio: 2 });
+      const reference = renderReference(input);
+      const programs = countPrograms();
+      const shared = create(undefined, RECT_ONLY);
+      expect(await shared.whenReady()).toBe(true);
+      expect(programs.count()).toBe(3);
+
+      const reads = countBlockingReads();
+      const target = document.createElement("canvas");
+      const onFallback = vi.fn();
+      expect(shared.register({ canvas: target, onFallback }).update(input)).toBe(true);
+      await Promise.resolve();
+      expect(programs.count()).toBe(4);
+      if (parallel) {
+        // Started, not waited for; nothing is drawn with the wrong program.
+        expect(reads.count()).toBe(0);
+        expect(untouched(target)).toBe(true);
+        await until(() => !untouched(target), "the merged program");
+      }
+      // One read for the one program, once it was done.
+      expect(reads.count()).toBe(1);
+      expectSamePixels(reference, readCanvas(target), "merged shape");
+      expect(onFallback).not.toHaveBeenCalled();
+
+      // From here on merged shapes draw in their own microtask.
+      const next = makeMergedInput({ pixelRatio: 1, chrome: null });
+      const nextTarget = document.createElement("canvas");
+      shared.register({ canvas: nextTarget }).update(next);
+      await Promise.resolve();
+      expectSamePixels(renderReference(next), readCanvas(nextTarget), "second merged shape");
+      expect(programs.count()).toBe(4);
+    });
+
+    it("a merged shape queued while the first three build has its program built alongside them", async () => {
+      // What a GlassDropdown does when it mounts with the page.
+      const rect = makeRectInput({ pixelRatio: 2, seed: 13 });
+      const merged = makeMergedInput({ pixelRatio: 2 });
+      const rectReference = renderReference(rect);
+      const mergedReference = renderReference(merged);
+      const programs = countPrograms();
+      const reads = countBlockingReads();
+      const shared = create(undefined, RECT_ONLY);
+      const rectTarget = document.createElement("canvas");
+      const mergedTarget = document.createElement("canvas");
+      shared.register({ canvas: rectTarget }).update(rect);
+      shared.register({ canvas: mergedTarget }).update(merged);
+      if (parallel) {
+        // Started by the update itself, with nothing waited for.
+        expect(programs.count()).toBe(4);
+        expect(reads.count()).toBe(0);
+      }
+      await shared.whenReady();
+      await Promise.resolve();
+      expectSamePixels(rectReference, readCanvas(rectTarget), "rect shape");
+      await until(() => !untouched(mergedTarget), "the merged program");
+      expectSamePixels(mergedReference, readCanvas(mergedTarget), "merged shape");
+      expect(programs.count()).toBe(4);
+      expect(reads.count()).toBe(4);
+    });
+
+    it("rect shapes queued with it are drawn at once, not held up by the build", async () => {
+      const rect = makeRectInput({ pixelRatio: 2, seed: 11 });
+      const merged = makeMergedInput({ pixelRatio: 2 });
+      const rectReference = renderReference(rect);
+      const mergedReference = renderReference(merged);
+      const shared = create(undefined, RECT_ONLY);
+      await shared.whenReady();
+      resetGlassPerfCounters();
+      const rectTarget = document.createElement("canvas");
+      const mergedTarget = document.createElement("canvas");
+      shared.register({ canvas: mergedTarget }).update(merged);
+      shared.register({ canvas: rectTarget }).update(rect);
+      await Promise.resolve();
+      expectSamePixels(rectReference, readCanvas(rectTarget), "rect shape, first flush");
+      if (parallel) {
+        expect(untouched(mergedTarget)).toBe(true);
+        await until(() => !untouched(mergedTarget), "the merged program");
+      }
+      expectSamePixels(mergedReference, readCanvas(mergedTarget), "merged shape");
+      // The rect shape was drawn once and is as it was.
+      expectSamePixels(rectReference, readCanvas(rectTarget), "rect shape, afterwards");
+      expect(getGlassPerfSnapshot().compositor).toEqual(
+        parallel ? { flushes: 2, instances: 2 } : { flushes: 1, instances: 2 },
+      );
+    });
+
+    it("flush() waits for it and gives the same pixels", async () => {
+      const input = makeMergedInput({ pixelRatio: 3, chrome: null });
+      const reference = renderReference(input);
+      const shared = create(undefined, RECT_ONLY);
+      await shared.whenReady();
+      const target = document.createElement("canvas");
+      shared.register({ canvas: target }).update(input);
+      shared.flush();
+      expectSamePixels(reference, readCanvas(target), "flushed");
+    });
+
+    it("the newest input given while it builds is the one drawn", async () => {
+      const last = makeMergedInput({ pixelRatio: 1 });
+      const reference = renderReference(last);
+      const shared = create(undefined, RECT_ONLY);
+      await shared.whenReady();
+      const target = document.createElement("canvas");
+      const instance = shared.register({ canvas: target });
+      instance.update(makeMergedInput({ pixelRatio: 2, chrome: null }));
+      await Promise.resolve();
+      instance.update(last);
+      await until(() => !untouched(target), "the merged program");
+      await Promise.resolve();
+      expectSamePixels(reference, readCanvas(target), "last input");
+    });
+
+    it("a compositor asked for both builds four programs at startup and draws merged shapes in their own microtask", async () => {
+      const input = makeMergedInput({ pixelRatio: 2 });
+      const reference = renderReference(input);
+      const programs = countPrograms();
+      const reads = countBlockingReads();
+      const shared = create(undefined, GLASS_PROGRAM_KINDS);
+      if (parallel) expect(reads.count()).toBe(0);
+      expect(await shared.whenReady()).toBe(true);
+      expect(programs.count()).toBe(4);
+      expect(reads.count()).toBe(4);
+      const target = document.createElement("canvas");
+      shared.register({ canvas: target }).update(input);
+      await Promise.resolve();
+      expectSamePixels(reference, readCanvas(target), "merged shape");
+      expect(programs.count()).toBe(4);
+    });
+  });
+
   describe("standalone renderer", () => {
     it("is created without waiting, calls onReady, and then draws the reference pixels", async () => {
       const input = makeRectInput({ pixelRatio: 2, seed: 8 });
@@ -278,6 +489,86 @@ describe(`startup (${parallel ? "programs build in the background" : "no paralle
       await nextTask();
       await nextTask();
       expect(onReady).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("standalone renderer, one glass program per mask mode", () => {
+    const whenReady = (options: { maskMode?: "rect" | "map" } = {}) => {
+      let ready: () => void = () => undefined;
+      let wait = new Promise<void>((resolve) => {
+        ready = resolve;
+      });
+      const onReady = vi.fn(() => {
+        ready();
+        wait = new Promise<void>((resolve) => {
+          ready = resolve;
+        });
+      });
+      renderer = createWebglGlassRenderer(document.createElement("canvas"), { ...options, onReady })!;
+      expect(renderer).not.toBeNull();
+      return { renderer: renderer!, onReady, next: () => wait };
+    };
+
+    it("builds the rect program first by default, and the merged one when prepare() asks for it", async () => {
+      const rect = makeRectInput({ pixelRatio: 2, seed: 12 });
+      const merged = makeMergedInput({ pixelRatio: 2 });
+      const rectReference = renderReference(rect);
+      const mergedReference = renderReference(merged);
+      const programs = countPrograms();
+      const made = whenReady();
+      const first = made.next();
+      if (parallel) await first;
+      expect(programs.count()).toBe(3);
+      expect(made.renderer.prepare("rect")).toBe(true);
+      expect(made.renderer.prepare()).toBe(true);
+      expect(programs.count()).toBe(3);
+
+      const reads = countBlockingReads();
+      const second = made.next();
+      const readyAtOnce = made.renderer.prepare("map");
+      expect(programs.count()).toBe(4);
+      if (parallel) {
+        expect(readyAtOnce).toBe(false);
+        expect(reads.count()).toBe(0);
+        // Asking again starts nothing new, and the rect program still draws.
+        expect(made.renderer.prepare("map")).toBe(false);
+        expect(programs.count()).toBe(4);
+        expect(made.renderer.prepare("rect")).toBe(true);
+        made.renderer.render(rect);
+        expectSamePixels(rectReference, readCanvas(made.renderer.canvas), "rect while merged builds");
+        await second;
+        expect(made.onReady).toHaveBeenCalledTimes(2);
+      } else {
+        expect(readyAtOnce).toBe(true);
+      }
+      expect(made.renderer.prepare("map")).toBe(true);
+      made.renderer.render(merged);
+      expectSamePixels(mergedReference, readCanvas(made.renderer.canvas), "merged");
+      made.renderer.render(rect);
+      expectSamePixels(rectReference, readCanvas(made.renderer.canvas), "rect again");
+      expect(programs.count()).toBe(4);
+    });
+
+    it("maskMode: \"map\" builds the merged program first and never the rect one unless asked", async () => {
+      const merged = makeMergedInput({ pixelRatio: 1 });
+      const reference = renderReference(merged);
+      const programs = countPrograms();
+      const made = whenReady({ maskMode: "map" });
+      const first = made.next();
+      if (parallel) await first;
+      expect(programs.count()).toBe(3);
+      expect(made.renderer.prepare("map")).toBe(true);
+      made.renderer.render(merged);
+      expectSamePixels(reference, readCanvas(made.renderer.canvas), "merged");
+      expect(programs.count()).toBe(3);
+    });
+
+    it("render() of the other mode waits for its program rather than draw nothing", () => {
+      const merged = makeMergedInput({ pixelRatio: 2, chrome: null });
+      const reference = renderReference(merged);
+      const made = whenReady();
+      made.renderer.render(merged);
+      expectSamePixels(reference, readCanvas(made.renderer.canvas), "merged, rendered at once");
     });
   });
 

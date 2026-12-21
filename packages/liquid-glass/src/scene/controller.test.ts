@@ -497,24 +497,31 @@ describe("LiquidGlassController", () => {
     /**
      * Minimal WebGL2-like stub accepted by createWebglGlassRenderer. When a
      * `uniforms` array is passed, named uniform writes are recorded as
-     * "uniformNf:u_name=v1,v2" strings for assertions.
+     * "uniformNf:u_name=v1,v2" strings for assertions, and every glass pass
+     * as "draw:merged" or "draw:rect" (the program it drew with).
      */
     function stubWebgl2(uniforms?: string[]): unknown {
       const noop = () => undefined;
+      let currentFragment = "";
       const recordUniform =
         (name: string) =>
         (location: { name?: string } | null, ...values: number[]) => {
           uniforms?.push(`${name}:${location?.name ?? "?"}=${values.join(",")}`);
         };
       const gl: Record<string, unknown> = {
-        createShader: () => ({}),
-        shaderSource: noop,
+        createShader: () => ({ source: "" }),
+        shaderSource: (shader: { source: string }, source: string) => {
+          shader.source = source;
+        },
         compileShader: noop,
         getShaderParameter: () => true,
         getShaderInfoLog: () => "",
         deleteShader: noop,
-        createProgram: () => ({}),
-        attachShader: noop,
+        createProgram: () => ({ fragment: "" }),
+        // The fragment shader is attached last.
+        attachShader: (program: { fragment: string }, shader: { source: string }) => {
+          program.fragment = shader.source;
+        },
         linkProgram: noop,
         getProgramParameter: () => true,
         getProgramInfoLog: () => "",
@@ -539,7 +546,9 @@ describe("LiquidGlassController", () => {
         bindFramebuffer: noop,
         framebufferTexture2D: noop,
         deleteFramebuffer: noop,
-        useProgram: noop,
+        useProgram: (program: { fragment: string } | null) => {
+          currentFragment = program?.fragment ?? "";
+        },
         getUniformLocation: (_program: unknown, name: string) => ({ name }),
         uniform1i: recordUniform("uniform1i"),
         uniform1f: recordUniform("uniform1f"),
@@ -549,7 +558,10 @@ describe("LiquidGlassController", () => {
         uniform1fv: noop,
         viewport: noop,
         disable: noop,
-        drawArrays: noop,
+        drawArrays: () => {
+          if (currentFragment.includes("#define MERGED 1\n")) uniforms?.push("draw:merged");
+          else if (currentFragment.includes("#define MERGED 0\n")) uniforms?.push("draw:rect");
+        },
         clearColor: noop,
         clear: noop,
         isContextLost: () => false,
@@ -619,7 +631,8 @@ describe("LiquidGlassController", () => {
       flushFrame();
 
       expect(controller.stats.activeRenderer).toBe("webgl");
-      expect(uniforms).toContain("uniform1i:u_maskMode=1");
+      expect(uniforms).toContain("draw:merged");
+      expect(uniforms).not.toContain("draw:rect");
       expect(uniforms).toContain(`uniform1f:u_alphaDistRange=${MERGED_ALPHA_DISTANCE_RANGE}`);
       expect(uniforms).toContain(`uniform4f:u_tintColor=${72 / 255},${186 / 255},${190 / 255},0.16`);
       expect(uniforms).toContain(`uniform4f:u_borderColor=${178 / 255},${245 / 255},${246 / 255},0.56`);
@@ -840,6 +853,191 @@ describe("LiquidGlassController", () => {
       });
     });
 
+    describe("one glass program per mask mode", () => {
+      const ONE_LENS = [MERGED_LENSES[0]];
+
+      function setup(options: { lenses: typeof MERGED_LENSES; parallelCompile?: boolean }) {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        const stub = createStubGl({ parallelCompile: options.parallelCompile });
+        // With the extension the stub reports programs as still building
+        // until told otherwise; these tests start with everything built.
+        stub.compile.complete = true;
+        const pixels = (width: number, height: number) => ({
+          width,
+          height,
+          data: new Uint8ClampedArray(Math.max(1, width * height * 4)),
+        });
+        const twoD = {
+          clearRect: vi.fn(),
+          putImageData: vi.fn(),
+          drawImage: vi.fn(),
+          getImageData: (_x: number, _y: number, width: number, height: number) => pixels(width, height),
+          createImageData: (width: number, height: number) => pixels(width, height),
+        };
+        vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+          (type: string) => (type === "webgl2" ? stub.gl : twoD) as never,
+        );
+        class FakeImage {
+          decoding = "";
+          src = "";
+          currentSrc = "";
+          complete = true;
+          naturalWidth = 64;
+          naturalHeight = 48;
+          onload: (() => void) | null = null;
+        }
+        vi.stubGlobal("Image", FakeImage);
+        const { container, source, target } = createMergedFixture();
+        const controller = createLiquidGlassController({
+          container,
+          source,
+          target,
+          mode: "target",
+          engine: createTsLiquidGlassEngine(),
+          // One lens only reaches WebGL when asked for by name.
+          renderer: "webgl",
+          sourceImageUrl: "/image.jpg",
+          lens: { mapSize: 32 },
+          lenses: options.lenses,
+        });
+        // The first apply kicks off the image "load"; re-apply to render.
+        controller.update({});
+        flushFrame();
+        if (options.parallelCompile) {
+          // Let the renderer's poll see the programs it started with.
+          vi.advanceTimersByTime(4);
+          flushFrame();
+        }
+        const built = () => stub.programs.map((program) => program.kind);
+        const drew = (kind: "rect" | "merged") => stub.drawKinds.filter((drawn) => drawn === kind).length;
+        return { ...stub, twoD, controller, built, drew };
+      }
+
+      it("a single lens builds the rect program and never the merged one", () => {
+        const { controller, built, drew } = setup({ lenses: ONE_LENS });
+        expect(controller.stats.activeRenderer).toBe("webgl");
+        expect(built()).toEqual(["downsample", "blur", "rect"]);
+        expect(drew("rect")).toBe(1);
+        expect(drew("merged")).toBe(0);
+
+        // Moving the lens keeps drawing with the one program.
+        controller.update({ lenses: [{ ...ONE_LENS[0], position: { x: 120, y: 110, unit: "px" } }] });
+        flushFrame();
+        expect(drew("rect")).toBe(2);
+        expect(built()).toEqual(["downsample", "blur", "rect"]);
+        controller.destroy();
+      });
+
+      it("merged lenses build the merged program and never the rect one", () => {
+        const { controller, built, drew } = setup({ lenses: MERGED_LENSES });
+        expect(controller.stats.activeRenderer).toBe("webgl");
+        expect(built()).toEqual(["downsample", "blur", "merged"]);
+        expect(drew("merged")).toBe(1);
+        expect(drew("rect")).toBe(0);
+        controller.destroy();
+      });
+
+      it("builds the other program the first time a draw needs it, on the spot without the extension", () => {
+        const { controller, built, drew, twoD } = setup({ lenses: ONE_LENS });
+        expect(built()).toEqual(["downsample", "blur", "rect"]);
+
+        controller.update({ lenses: MERGED_LENSES });
+        flushFrame();
+        expect(built()).toEqual(["downsample", "blur", "rect", "merged"]);
+        expect(drew("merged")).toBe(1);
+
+        // And back: the rect program is still there, nothing is rebuilt.
+        controller.update({ lenses: ONE_LENS });
+        flushFrame();
+        expect(built()).toEqual(["downsample", "blur", "rect", "merged"]);
+        expect(drew("rect")).toBe(2);
+        expect(controller.stats.activeRenderer).toBe("webgl");
+        expect(twoD.putImageData).not.toHaveBeenCalled();
+        controller.destroy();
+      });
+
+      it("holds the first merged draw while its program builds in the background, then draws it", () => {
+        const { controller, compile, built, drew, twoD } = setup({ lenses: ONE_LENS, parallelCompile: true });
+        expect(drew("rect")).toBe(1);
+        const waits = compile.statusQueries;
+
+        compile.complete = false;
+        controller.update({ lenses: MERGED_LENSES });
+        flushFrame();
+        // Started, not waited for, and nothing drawn with the wrong program.
+        expect(built()).toEqual(["downsample", "blur", "rect", "merged"]);
+        expect(compile.statusQueries).toBe(waits);
+        expect(drew("merged")).toBe(0);
+        expect(drew("rect")).toBe(1);
+        expect(controller.stats.activeRenderer).toBe("webgl");
+
+        // Applies in the meantime hold too, and start no second build.
+        vi.advanceTimersByTime(100);
+        controller.update({});
+        flushFrame();
+        expect(built().length).toBe(4);
+        expect(drew("merged")).toBe(0);
+
+        compile.complete = true;
+        vi.advanceTimersByTime(4);
+        // onReady scheduled the apply.
+        flushFrame();
+        expect(drew("merged")).toBe(1);
+        expect(twoD.putImageData).not.toHaveBeenCalled();
+
+        // One draw: an unchanged apply after it is skipped as usual.
+        controller.update({});
+        flushFrame();
+        expect(drew("merged")).toBe(1);
+        controller.destroy();
+      });
+
+      it("falls back to the CPU canvas when the program a draw needs does not build", () => {
+        const { controller, compile, drew, twoD, programs } = setup({ lenses: ONE_LENS, parallelCompile: true });
+        const programCount = () => programs.length;
+        expect(drew("rect")).toBe(1);
+
+        compile.complete = false;
+        controller.update({ lenses: MERGED_LENSES });
+        flushFrame();
+        compile.linkOk = false;
+        compile.complete = true;
+        vi.advanceTimersByTime(4);
+        // The apply that onReady scheduled finds the program broken, which
+        // gives up on the renderer; the one after it draws on the CPU.
+        flushFrame();
+        expect(twoD.putImageData).not.toHaveBeenCalled();
+        flushFrame();
+        expect(drew("merged")).toBe(0);
+        expect(controller.stats.activeRenderer).toBe("canvas");
+        expect(twoD.putImageData).toHaveBeenCalled();
+
+        // It stays there: the renderer is not tried again.
+        const built = programCount();
+        controller.update({ lenses: ONE_LENS });
+        flushFrame();
+        expect(programCount()).toBe(built);
+        expect(drew("rect")).toBe(1);
+        expect(controller.stats.activeRenderer).toBe("canvas");
+        controller.destroy();
+      });
+
+      it("destroy() while the second program builds stops waiting and deletes all four", () => {
+        const { controller, compile, calls, drew } = setup({ lenses: ONE_LENS, parallelCompile: true });
+        compile.complete = false;
+        controller.update({ lenses: MERGED_LENSES });
+        flushFrame();
+
+        controller.destroy();
+        expect(vi.getTimerCount()).toBe(0);
+        expect(calls.filter((name) => name === "deleteProgram").length).toBe(4);
+        compile.complete = true;
+        vi.advanceTimersByTime(100);
+        flushFrame();
+        expect(drew("merged")).toBe(0);
+      });
+    });
+
     it("passes no chrome to the renderer when no tint is set", () => {
       const uniforms: string[] = [];
       const twoD = { clearRect: vi.fn(), putImageData: vi.fn() };
@@ -872,7 +1070,7 @@ describe("LiquidGlassController", () => {
       controller.update({});
       flushFrame();
 
-      expect(uniforms).toContain("uniform1i:u_maskMode=1");
+      expect(uniforms).toContain("draw:merged");
       expect(uniforms).toContain("uniform4f:u_tintColor=0,0,0,0");
       expect(uniforms).toContain("uniform4f:u_borderColor=0,0,0,0");
       // Saturation, shadow, and the interior glow stay inert without a tint
@@ -1021,7 +1219,7 @@ describe("LiquidGlassController", () => {
       // The first apply kicks off the image "load"; re-apply to render.
       controller.update({});
       flushFrame();
-      const mergedDraws = () => uniforms.filter((entry) => entry === "uniform1i:u_maskMode=1").length;
+      const mergedDraws = () => uniforms.filter((entry) => entry === "draw:merged").length;
       expect(mergedDraws()).toBe(1);
 
       // Single-lens mode routes through the SVG path, which hides AND clears

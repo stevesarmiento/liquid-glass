@@ -998,16 +998,26 @@ describe("where the scene sits in its blurred texture", () => {
     heavy.update(heavyInput);
     compositor.flush();
     // Cache hits from here on: the mapping must come from the stored scene.
+    // (The first flush drew light, then heavy, so the program holds heavy's
+    // mapping; drawing heavy first sends nothing new for it.)
     uniformCalls.length = 0;
     heavy.update(heavyInput);
     light.update(lightInput);
     compositor.flush();
-    const mappings = uniformCalls.filter((call) => call.name === "u_sceneUv").map((call) => call.values);
     const plan = planBlur(256, 192, 20);
-    expect(mappings).toEqual([
-      [plan.innerWidth / plan.width, plan.innerHeight / plan.height, plan.padX / plan.width, plan.padY / plan.height],
-      [1, 1, 0, 0],
-    ]);
+    const heavyMapping = [
+      plan.innerWidth / plan.width,
+      plan.innerHeight / plan.height,
+      plan.padX / plan.width,
+      plan.padY / plan.height,
+    ];
+    const mappings = () => uniformCalls.filter((call) => call.name === "u_sceneUv").map((call) => call.values);
+    expect(mappings()).toEqual([[1, 1, 0, 0]]);
+    uniformCalls.length = 0;
+    light.update(lightInput);
+    heavy.update(heavyInput);
+    compositor.flush();
+    expect(mappings()).toEqual([heavyMapping]);
     compositor.destroy();
   });
 });
@@ -2071,11 +2081,17 @@ describe("building the shader programs in the background", () => {
       compositor.flush();
       expect(target.drawImageCalls.length).toBe(1);
       expect(compositor.isReady()).toBe(true);
-      // The wait: one status read per program.
+      // The wait: one status read per program a rect shape needs.
       expect(compile.statusQueries).toBe(3);
-      // The poll is over, and nothing is drawn a second time.
-      expect(vi.getTimerCount()).toBe(0);
+      // The poll for those is over. What is left watches the merged program,
+      // which nothing waited for; nothing is drawn a second time.
+      expect(vi.getTimerCount()).toBe(1);
       vi.advanceTimersByTime(100);
+      expect(target.drawImageCalls.length).toBe(1);
+      expect(compile.statusQueries).toBe(3);
+      compile.complete = true;
+      vi.advanceTimersByTime(4);
+      expect(vi.getTimerCount()).toBe(0);
       expect(target.drawImageCalls.length).toBe(1);
       compositor.destroy();
     });
@@ -2213,8 +2229,9 @@ describe("building the shader programs in the background", () => {
       for (const target of targets) expect(target.drawImageCalls.length).toBe(0);
       expect(compositor.isAvailable()).toBe(false);
       expect(instances[0].update(makeDrawInput())).toBe(false);
-      // Released, not leaked; and the poll is over.
-      expect(count(calls, "deleteProgram")).toBe(3);
+      // Released, not leaked (the merged program started alongside too);
+      // and the poll is over.
+      expect(count(calls, "deleteProgram")).toBe(4);
       expect(vi.getTimerCount()).toBe(0);
       compositor.destroy();
     });
@@ -2384,8 +2401,9 @@ describe("building the shader programs in the background", () => {
       compositor.register({ canvas: target.canvas }).update(makeDrawInput());
       await microtask();
       compositor.destroy();
-      expect(count(calls, "deleteProgram")).toBe(3);
-      expect(count(calls, "deleteShader")).toBe(4);
+      // The first three and the merged program started alongside them.
+      expect(count(calls, "deleteProgram")).toBe(4);
+      expect(count(calls, "deleteShader")).toBe(6);
       expect(vi.getTimerCount()).toBe(0);
       compile.complete = true;
       vi.advanceTimersByTime(100);
@@ -2397,7 +2415,8 @@ describe("building the shader programs in the background", () => {
       const { compositor, calls, finishBuild } = setup();
       finishBuild();
       compositor.destroy();
-      expect(count(calls, "deleteProgram")).toBe(3);
+      // One more than a blocking build: the merged program, built alongside.
+      expect(count(calls, "deleteProgram")).toBe(4);
       expect(count(calls, "deleteBuffer")).toBe(1);
       expect(count(calls, "deleteVertexArray")).toBe(1);
       expect(count(calls, "loseContext")).toBe(1);
@@ -2415,6 +2434,731 @@ describe("building the shader programs in the background", () => {
     // The time the programs took in the background is not main-thread time.
     expect(programs.readyMs).toBeGreaterThanOrEqual(40);
     expect(programs.blockedMs).toBeLessThan(40);
+    compositor.destroy();
+  });
+});
+
+describe("one glass program per mask mode", () => {
+  const kinds = (programs: Array<{ kind: string }>) => programs.map((program) => program.kind);
+  /** Runs the microtask flush an `update()` schedules. */
+  const microtask = () => Promise.resolve();
+  const mergedInput = (overrides: Partial<WebglGlassDrawInput> = {}) =>
+    makeDrawInput({ maskMode: "map", sceneKey: "merged", ...overrides });
+
+  function setup(parallelCompile: boolean, options: Parameters<typeof createGlassCompositor>[0] = {}) {
+    vi.useFakeTimers();
+    const stub = createStubGl({ parallelCompile });
+    const glCanvas = createStubGlCanvas(stub.gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas, ...options })!;
+    /** Kinds of the programs the shared canvas was drawn to with, in order. */
+    const glassDraws = () => stub.drawKinds.filter((_kind, index) => stub.drawTargets[index] === null);
+    return { ...stub, glCanvas, compositor, glassDraws };
+  }
+
+  /**
+   * The default where builds run in the background, at the point where the
+   * first three programs are in use and the merged one, started alongside,
+   * is still building.
+   */
+  function slowMerged() {
+    const context = setup(true);
+    context.compile.complete = true;
+    // The first three: done, and taken into use on the first tick.
+    vi.advanceTimersByTime(0);
+    expect(context.compositor.isReady()).toBe(true);
+    // The stub has one answer for every program: from here on, "not yet".
+    context.compile.complete = false;
+    context.compile.statusQueries = 0;
+    const finishMerged = () => {
+      context.compile.complete = true;
+      // A build that has been going for a while is asked less often.
+      vi.advanceTimersByTime(16);
+    };
+    return { ...context, finishMerged };
+  }
+
+  /** Started with the rect program only, which is not the default where builds run in the background. */
+  const RECT_ONLY = { glassPrograms: ["rect"] } as const;
+
+  /**
+   * A compositor whose first programs are built, in a browser that builds
+   * in the background, and which was told to leave the merged program
+   * until a shape needs it.
+   */
+  function ready(options: Parameters<typeof createGlassCompositor>[0] = {}) {
+    const context = setup(true, { ...RECT_ONLY, ...options });
+    context.compile.complete = true;
+    vi.advanceTimersByTime(0);
+    expect(context.compositor.isReady()).toBe(true);
+    context.compile.complete = false;
+    context.compile.statusQueries = 0;
+    /** Lets the program being built finish and the poll notice. */
+    const finishProgram = () => {
+      context.compile.complete = true;
+      vi.advanceTimersByTime(4);
+    };
+    return { ...context, finishProgram };
+  }
+
+  describe("what is built with the compositor", () => {
+    it("where building blocks: the rect program, which every glass node draws with, and not the merged one", () => {
+      const { compositor, programs } = setup(false);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect"]);
+      compositor.destroy();
+    });
+
+    it("where builds run in the background: the merged program too, alongside the first three", () => {
+      const { compositor, programs, compile } = setup(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      // The first three share a vertex shader; the merged program is a
+      // build of its own, so readiness never has to wait for it.
+      expect(compile.shaderTypes).toHaveLength(6);
+      expect(compile.statusQueries).toBe(0);
+      compositor.destroy();
+      expect(programs.every((program) => program.deleted)).toBe(true);
+    });
+
+    it("readiness does not wait for the merged program, which is taken into use when the browser reports it done", () => {
+      const { compositor, compile } = setup(true);
+      compile.complete = true;
+      vi.advanceTimersByTime(0);
+      expect(compositor.isReady()).toBe(true);
+      // Ready took one read per program it waits for.
+      expect(compile.statusQueries).toBe(3);
+      // The merged program: one more, on a later tick, asked only once the
+      // browser said it was done. Then nothing is left running.
+      vi.advanceTimersByTime(4);
+      expect(compile.statusQueries).toBe(4);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("the merged program is never waited for while it builds, however long that takes", async () => {
+      const { compositor, compile, finishMerged } = slowMerged();
+      const target = createStub2dCanvas();
+      const instance = compositor.register({ canvas: target.canvas });
+      for (let i = 0; i < 3; i += 1) {
+        instance.update(makeDrawInput({ sceneKey: `k${i}` }));
+        await microtask();
+        vi.advanceTimersByTime(200);
+      }
+      // Rect shapes draw throughout, and nothing asked how the build went.
+      expect(target.drawImageCalls).toHaveLength(3);
+      expect(compile.statusQueries).toBe(0);
+      finishMerged();
+      expect(compile.statusQueries).toBe(1);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(target.drawImageCalls).toHaveLength(3);
+      compositor.destroy();
+    });
+
+    it("a merged shape draws in its first microtask once that program is in use, with no build and no read", async () => {
+      const { compositor, programs, compile, glassDraws, finishMerged } = slowMerged();
+      finishMerged();
+      compile.statusQueries = 0;
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(mergedInput());
+      await microtask();
+      expect(glassDraws()).toEqual(["merged"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(compile.statusQueries).toBe(0);
+      expect(programs).toHaveLength(4);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("a merged shape queued before that program is done is drawn when it is", async () => {
+      const { compositor, glassDraws, finishMerged } = slowMerged();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(mergedInput());
+      await microtask();
+      expect(target.drawImageCalls).toHaveLength(0);
+      finishMerged();
+      expect(glassDraws()).toEqual(["merged"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("a merged program that turns out not to build sends merged shapes to their fallback and leaves the rest drawing", async () => {
+      const { compositor, compile, finishMerged } = slowMerged();
+      compile.linkOk = false;
+      finishMerged();
+      expect(compositor.isAvailable()).toBe(true);
+      expect(compositor.isReady()).toBe(true);
+      const rect = createStub2dCanvas();
+      const merged = createStub2dCanvas();
+      const onFallback = vi.fn();
+      compositor.register({ canvas: rect.canvas }).update(makeDrawInput());
+      compositor.register({ canvas: merged.canvas, onFallback }).update(mergedInput());
+      await microtask();
+      expect(rect.drawImageCalls).toHaveLength(1);
+      expect(merged.drawImageCalls).toHaveLength(0);
+      expect(onFallback).toHaveBeenCalledTimes(1);
+      compositor.destroy();
+    });
+
+    it("builds both again after a restored context", () => {
+      const { compositor, glCanvas, programs } = setup(true);
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(kinds(programs).slice(4)).toEqual(["downsample", "blur", "rect", "merged"]);
+      compositor.destroy();
+    });
+
+    it("can be told to start with the rect program only, wherever it runs", () => {
+      const { compositor, programs } = setup(true, RECT_ONLY);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect"]);
+      compositor.destroy();
+    });
+
+    it("can be told to build both up front", async () => {
+      const { compositor, programs, compile } = setup(true, { glassPrograms: ["rect", "merged"] });
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      const whenReady = compositor.whenReady();
+      compile.complete = true;
+      vi.advanceTimersByTime(0);
+      expect(await whenReady).toBe(true);
+      // A merged instance then draws without any further build.
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(mergedInput());
+      await microtask();
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(programs).toHaveLength(4);
+      compositor.destroy();
+    });
+
+    it("builds a kind asked for twice only once", () => {
+      const { compositor, programs } = setup(false, { glassPrograms: ["merged", "merged"] });
+      expect(kinds(programs)).toEqual(["downsample", "blur", "merged"]);
+      compositor.destroy();
+    });
+  });
+
+  describe("where the browser cannot build in the background", () => {
+    it("builds the merged program in the flush that first needs it, and draws with it", () => {
+      const { compositor, programs, glassDraws } = setup(false);
+      const rect = createStub2dCanvas();
+      const merged = createStub2dCanvas();
+      compositor.register({ canvas: rect.canvas }).update(makeDrawInput());
+      compositor.register({ canvas: merged.canvas }).update(mergedInput());
+      compositor.flush();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      expect(glassDraws()).toEqual(["rect", "merged"]);
+      expect(rect.drawImageCalls).toHaveLength(1);
+      expect(merged.drawImageCalls).toHaveLength(1);
+      compositor.destroy();
+    });
+
+    it("the microtask flush builds it too: there is nothing to wait for elsewhere", async () => {
+      const { compositor, programs } = setup(false);
+      const merged = createStub2dCanvas();
+      compositor.register({ canvas: merged.canvas }).update(mergedInput());
+      await microtask();
+      expect(merged.drawImageCalls).toHaveLength(1);
+      expect(programs).toHaveLength(4);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("builds it once however many instances and flushes use it", () => {
+      const { compositor, programs } = setup(false);
+      const instances = [0, 1, 2].map(() => compositor.register({ canvas: createStub2dCanvas().canvas }));
+      for (let flush = 0; flush < 3; flush += 1) {
+        instances.forEach((instance, index) => instance.update(mergedInput({ sceneKey: `m${index}-${flush}` })));
+        compositor.flush();
+      }
+      expect(programs).toHaveLength(4);
+      compositor.destroy();
+    });
+  });
+
+  describe("where the browser builds in the background", () => {
+    it("an instance that needs the merged program is accepted, and waits without anything waiting on the compiler", async () => {
+      const { compositor, programs, compile, glassDraws } = ready();
+      const target = createStub2dCanvas();
+      const onFallback = vi.fn();
+      const instance = compositor.register({ canvas: target.canvas, onFallback });
+      expect(instance.update(mergedInput())).toBe(true);
+      await microtask();
+      await microtask();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      expect(target.drawImageCalls).toHaveLength(0);
+      expect(glassDraws()).toEqual([]);
+      expect(compile.statusQueries).toBe(0);
+      expect(onFallback).not.toHaveBeenCalled();
+      // Not for as long as the build takes, either.
+      vi.advanceTimersByTime(500);
+      await microtask();
+      expect(target.drawImageCalls).toHaveLength(0);
+      expect(compile.statusQueries).toBe(0);
+      compositor.destroy();
+    });
+
+    it("draws it as soon as the program is done, with the last input given", async () => {
+      const { compositor, glassDraws, finishProgram, uniformCalls } = ready();
+      const target = createStub2dCanvas();
+      const instance = compositor.register({ canvas: target.canvas });
+      instance.update(mergedInput({ sceneWidth: 64 }));
+      await microtask();
+      instance.update(mergedInput({ sceneWidth: 80, sceneKey: "wider" }));
+      await microtask();
+      finishProgram();
+      expect(glassDraws()).toEqual(["merged"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(lastUniform(uniformCalls, "u_sceneSize")).toEqual([80, 48]);
+      // The poll is over.
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("rect instances of the same flush are drawn at once: only the one that needs the program waits", async () => {
+      const { compositor, glassDraws, finishProgram } = ready();
+      const rect = createStub2dCanvas();
+      const merged = createStub2dCanvas();
+      const rectInstance = compositor.register({ canvas: rect.canvas });
+      compositor.register({ canvas: merged.canvas }).update(mergedInput());
+      rectInstance.update(makeDrawInput());
+      await microtask();
+      expect(glassDraws()).toEqual(["rect"]);
+      expect(rect.drawImageCalls).toHaveLength(1);
+      expect(merged.drawImageCalls).toHaveLength(0);
+      // And they keep drawing while it waits.
+      rectInstance.update(makeDrawInput({ sceneKey: "next" }));
+      await microtask();
+      expect(rect.drawImageCalls).toHaveLength(2);
+      finishProgram();
+      expect(merged.drawImageCalls).toHaveLength(1);
+      expect(glassDraws()).toEqual(["rect", "rect", "merged"]);
+      compositor.destroy();
+    });
+
+    it("updates while waiting start no second build and no second poll", async () => {
+      const { compositor, programs, compile } = ready();
+      const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+      for (let i = 0; i < 8; i += 1) {
+        expect(instance.update(mergedInput({ sceneKey: `k${i}` }))).toBe(true);
+        await microtask();
+      }
+      expect(programs).toHaveLength(4);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(compile.statusQueries).toBe(0);
+      compositor.destroy();
+    });
+
+    it("a waiting instance does not keep the microtask flush spinning", async () => {
+      const { compositor, compile } = ready();
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(mergedInput());
+      await microtask();
+      const asked = compile.completionQueries;
+      for (let i = 0; i < 20; i += 1) await microtask();
+      // Nothing asks about the build between timer ticks.
+      expect(compile.completionQueries).toBe(asked);
+      compositor.destroy();
+    });
+
+    it("flush() waits for the program and draws the waiting instance", async () => {
+      const { compositor, compile, glassDraws } = ready();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(mergedInput());
+      await microtask();
+      expect(target.drawImageCalls).toHaveLength(0);
+      compositor.flush();
+      expect(glassDraws()).toEqual(["merged"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      // It read the status of that one program without the browser saying "done".
+      expect(compile.statusQueries).toBe(1);
+      // The poll finds nothing left to do, and draws nothing twice.
+      vi.advanceTimersByTime(1000);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("flush() with a first-time merged instance in the queue waits too", () => {
+      const { compositor, glassDraws, programs } = ready();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(mergedInput());
+      compositor.flush();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      expect(glassDraws()).toEqual(["merged"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      compositor.destroy();
+    });
+
+    it("an instance destroyed while waiting is never drawn", async () => {
+      const { compositor, glassDraws, finishProgram } = ready();
+      const target = createStub2dCanvas();
+      const instance = compositor.register({ canvas: target.canvas });
+      instance.update(mergedInput());
+      await microtask();
+      instance.destroy();
+      finishProgram();
+      expect(glassDraws()).toEqual([]);
+      expect(target.drawImageCalls).toHaveLength(0);
+      compositor.destroy();
+    });
+
+    it("an instance that switches back to a rect mask while waiting is drawn right away", async () => {
+      const { compositor, glassDraws, finishProgram } = ready();
+      const target = createStub2dCanvas();
+      const instance = compositor.register({ canvas: target.canvas });
+      instance.update(mergedInput());
+      await microtask();
+      instance.update(makeDrawInput());
+      await microtask();
+      expect(glassDraws()).toEqual(["rect"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      // The program arriving later redraws nothing: the instance no longer wants it.
+      finishProgram();
+      expect(target.drawImageCalls).toHaveLength(1);
+      compositor.destroy();
+    });
+
+    it("the compositor stays ready throughout: readiness is about the programs it was built with", async () => {
+      const { compositor } = ready();
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(mergedInput());
+      await microtask();
+      expect(compositor.isReady()).toBe(true);
+      expect(await compositor.whenReady()).toBe(true);
+      compositor.destroy();
+    });
+
+    it("destroying the compositor while an instance waits stops the poll and releases the program", async () => {
+      const { compositor, programs, compile } = ready();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(mergedInput());
+      await microtask();
+      compositor.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(programs.every((program) => program.deleted)).toBe(true);
+      compile.complete = true;
+      vi.advanceTimersByTime(1000);
+      expect(target.drawImageCalls).toHaveLength(0);
+    });
+
+    it("a context lost while an instance waits drops the build; the restore draws the instance again", async () => {
+      const { compositor, glCanvas, programs, compile, glassDraws } = ready();
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(mergedInput());
+      await microtask();
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      expect(vi.getTimerCount()).toBe(0);
+      compile.complete = true;
+      vi.advanceTimersByTime(1000);
+      expect(target.drawImageCalls).toHaveLength(0);
+
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      // The rebuild, then the merged program the instance still needs.
+      vi.advanceTimersByTime(0);
+      vi.advanceTimersByTime(8);
+      expect(glassDraws()).toEqual(["merged"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(kinds(programs)).toEqual([
+        "downsample",
+        "blur",
+        "rect",
+        "merged",
+        "downsample",
+        "blur",
+        "rect",
+        "merged",
+      ]);
+      compositor.destroy();
+    });
+  });
+
+  describe("a merged shape queued while the first programs are still building (compositor started with the rect program only)", () => {
+    it("has its program started at once, to build alongside them", () => {
+      const { compositor, programs, compile } = setup(true, RECT_ONLY);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect"]);
+      const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+      expect(instance.update(mergedInput())).toBe(true);
+      // In the update itself: not a microtask or a timer later.
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      expect(compile.statusQueries).toBe(0);
+      expect(compositor.isReady()).toBe(false);
+      compositor.destroy();
+    });
+
+    it("is drawn in the first flush, together with the rect shapes, when everything is done by then", async () => {
+      const { compositor, compile, glassDraws, programs } = setup(true, RECT_ONLY);
+      const rect = createStub2dCanvas();
+      const merged = createStub2dCanvas();
+      compositor.register({ canvas: rect.canvas }).update(makeDrawInput());
+      compositor.register({ canvas: merged.canvas }).update(mergedInput());
+      await microtask();
+      expect(glassDraws()).toEqual([]);
+      compile.complete = true;
+      vi.advanceTimersByTime(0);
+      expect(glassDraws()).toEqual(["rect", "merged"]);
+      expect(rect.drawImageCalls).toHaveLength(1);
+      expect(merged.drawImageCalls).toHaveLength(1);
+      expect(programs).toHaveLength(4);
+      // Nothing is left to wait for: the watch on the merged program finds
+      // it in use on its next tick, draws nothing again, and ends.
+      vi.advanceTimersByTime(4);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(glassDraws()).toEqual(["rect", "merged"]);
+      compositor.destroy();
+    });
+
+    it("starts one build however many merged shapes and updates there are", () => {
+      const { compositor, programs } = setup(true, RECT_ONLY);
+      const instances = [0, 1, 2].map(() => compositor.register({ canvas: createStub2dCanvas().canvas }));
+      for (let round = 0; round < 3; round += 1) {
+        instances.forEach((instance, index) => instance.update(mergedInput({ sceneKey: `m${index}-${round}` })));
+      }
+      expect(programs).toHaveLength(4);
+      compositor.destroy();
+    });
+
+    it("a rect shape starts nothing: its program is one of the first", () => {
+      const { compositor, programs } = setup(true, RECT_ONLY);
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(makeDrawInput());
+      expect(programs).toHaveLength(3);
+      compositor.destroy();
+    });
+
+    it("starts nothing when the compositor was told to build both", () => {
+      const { compositor, programs } = setup(true, { glassPrograms: ["rect", "merged"] });
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(mergedInput());
+      expect(programs).toHaveLength(4);
+      compositor.destroy();
+    });
+
+    it("invalidate() of a merged shape starts nothing new either", () => {
+      const { compositor, programs } = setup(true, RECT_ONLY);
+      const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+      instance.update(mergedInput());
+      instance.invalidate();
+      expect(programs).toHaveLength(4);
+      compositor.destroy();
+    });
+
+    it("flush() before anything is done waits for all four and draws the shape", () => {
+      const { compositor, compile, glassDraws, programs } = setup(true, RECT_ONLY);
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(mergedInput());
+      compositor.flush();
+      expect(glassDraws()).toEqual(["merged"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(programs).toHaveLength(4);
+      // One read per program.
+      expect(compile.statusQueries).toBe(4);
+      compositor.destroy();
+    });
+
+    it("destroying the compositor before anything is done releases all four", () => {
+      const { compositor, programs } = setup(true, RECT_ONLY);
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(mergedInput());
+      compositor.destroy();
+      expect(programs).toHaveLength(4);
+      expect(programs.every((program) => program.deleted)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("a context lost meanwhile drops it; the restore draws the shape with programs built afresh", () => {
+      const { compositor, glCanvas, compile, glassDraws, programs } = setup(true, RECT_ONLY);
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(mergedInput());
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      compile.complete = true;
+      vi.advanceTimersByTime(0);
+      vi.advanceTimersByTime(8);
+      expect(glassDraws()).toEqual(["merged"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(kinds(programs).slice(4)).toEqual(["downsample", "blur", "rect", "merged"]);
+      compositor.destroy();
+    });
+  });
+
+  describe("a merged program that does not build", () => {
+    it("sends the instance that needs it to its fallback and leaves the others drawing", () => {
+      const { compositor, compile, glassDraws } = setup(false);
+      const rect = createStub2dCanvas();
+      const merged = createStub2dCanvas();
+      const rectFallback = vi.fn();
+      const mergedFallback = vi.fn();
+      const rectInstance = compositor.register({ canvas: rect.canvas, onFallback: rectFallback });
+      const mergedInstance = compositor.register({ canvas: merged.canvas, onFallback: mergedFallback });
+      compile.linkOk = false;
+      rectInstance.update(makeDrawInput());
+      mergedInstance.update(mergedInput());
+      compositor.flush();
+      expect(mergedFallback).toHaveBeenCalledTimes(1);
+      expect(rectFallback).not.toHaveBeenCalled();
+      expect(glassDraws()).toEqual(["rect"]);
+      expect(rect.drawImageCalls).toHaveLength(1);
+      expect(merged.drawImageCalls).toHaveLength(0);
+      // The compositor itself is fine.
+      expect(compositor.isAvailable()).toBe(true);
+      expect(compositor.isReady()).toBe(true);
+      rectInstance.update(makeDrawInput({ sceneKey: "again" }));
+      compositor.flush();
+      expect(rect.drawImageCalls).toHaveLength(2);
+      compositor.destroy();
+    });
+
+    it("does not try to build it again for later instances", () => {
+      const { compositor, compile, programs } = setup(false);
+      compile.linkOk = false;
+      const first = vi.fn();
+      const second = vi.fn();
+      compositor.register({ canvas: createStub2dCanvas().canvas, onFallback: first }).update(mergedInput());
+      compositor.flush();
+      compile.linkOk = true;
+      compositor.register({ canvas: createStub2dCanvas().canvas, onFallback: second }).update(mergedInput());
+      compositor.flush();
+      expect(first).toHaveBeenCalledTimes(1);
+      expect(second).toHaveBeenCalledTimes(1);
+      expect(programs).toHaveLength(4);
+      compositor.destroy();
+    });
+
+    it("is found when a background build completes, and the waiting instance falls back then", async () => {
+      const { compositor, compile, finishProgram } = ready();
+      const target = createStub2dCanvas();
+      const onFallback = vi.fn();
+      compositor.register({ canvas: target.canvas, onFallback }).update(mergedInput());
+      await microtask();
+      expect(onFallback).not.toHaveBeenCalled();
+      compile.linkOk = false;
+      finishProgram();
+      expect(onFallback).toHaveBeenCalledTimes(1);
+      expect(target.drawImageCalls).toHaveLength(0);
+      expect(compositor.isAvailable()).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+  });
+});
+
+describe("state a glass pass leaves alone", () => {
+  function setup() {
+    const stub = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(stub.gl) })!;
+    return { ...stub, compositor };
+  }
+  /** Indexes into `calls` of every bind of the canvas... counted as binds between two draws to the canvas. */
+  function bindsBeforeEachCanvasDraw(calls: string[], drawTargets: Array<object | null>): number[] {
+    const counts: number[] = [];
+    let binds = 0;
+    let draw = 0;
+    for (const call of calls) {
+      if (call === "bindFramebuffer") binds += 1;
+      if (call === "drawArrays") {
+        if (drawTargets[draw] === null) {
+          counts.push(binds);
+          binds = 0;
+        } else {
+          // A blur pass: its own binds are not the glass pass's.
+          binds = 0;
+        }
+        draw += 1;
+      }
+    }
+    return counts;
+  }
+
+  it("binds the canvas once for a flush's glass passes, not once per instance", () => {
+    const { compositor, calls, drawTargets } = setup();
+    const instances = [0, 1, 2, 3].map(() => compositor.register({ canvas: createStub2dCanvas().canvas }));
+    const inputs = instances.map((_instance, index) => makeDrawInput({ sceneKey: `s${index}` }));
+    instances.forEach((instance, index) => instance.update(inputs[index]));
+    compositor.flush();
+    calls.length = 0;
+    drawTargets.length = 0;
+    // Unchanged scenes: nothing but glass passes this time.
+    instances.forEach((instance, index) => instance.update(inputs[index]));
+    compositor.flush();
+    expect(drawTargets).toEqual([null, null, null, null]);
+    expect(bindsBeforeEachCanvasDraw(calls, drawTargets)).toEqual([1, 0, 0, 0]);
+    compositor.destroy();
+  });
+
+  it("binds it again after blur passes drew into their textures", () => {
+    const { compositor, calls, drawTargets } = setup();
+    const instances = [0, 1, 2].map(() => compositor.register({ canvas: createStub2dCanvas().canvas }));
+    instances.forEach((instance, index) => instance.update(makeDrawInput({ sceneKey: `s${index}` })));
+    compositor.flush();
+    // Every blur pass comes first; the first glass pass then binds the canvas.
+    const canvasDraws = drawTargets.filter((target) => target === null).length;
+    expect(canvasDraws).toBe(3);
+    expect(drawTargets.slice(-3)).toEqual([null, null, null]);
+    expect(bindsBeforeEachCanvasDraw(calls, drawTargets)).toEqual([1, 0, 0]);
+    compositor.destroy();
+  });
+
+  it("binds it again in every flush", () => {
+    const { compositor, calls, drawTargets } = setup();
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const input = makeDrawInput();
+    instance.update(input);
+    compositor.flush();
+    calls.length = 0;
+    drawTargets.length = 0;
+    for (let i = 0; i < 3; i += 1) {
+      instance.update(input);
+      compositor.flush();
+    }
+    expect(bindsBeforeEachCanvasDraw(calls, drawTargets)).toEqual([1, 1, 1]);
+    compositor.destroy();
+  });
+
+  it("binds it again for the instance after one whose glass pass threw before drawing", () => {
+    const { compositor, gl, calls, drawTargets } = setup();
+    const instances = [0, 1, 2].map(() => compositor.register({ canvas: createStub2dCanvas().canvas }));
+    const inputs = instances.map((_instance, index) => makeDrawInput({ sceneKey: `s${index}` }));
+    instances.forEach((instance, index) => instance.update(inputs[index]));
+    compositor.flush();
+    calls.length = 0;
+    drawTargets.length = 0;
+    // The first instance's pass fails at its viewport call, before anything is drawn.
+    const viewport = gl.viewport.bind(gl);
+    let first = true;
+    vi.spyOn(gl, "viewport").mockImplementation((...args: Parameters<typeof gl.viewport>) => {
+      if (first) {
+        first = false;
+        throw new Error("boom");
+      }
+      viewport(...args);
+    });
+    instances.forEach((instance, index) => instance.update(inputs[index]));
+    compositor.flush();
+    expect(drawTargets).toEqual([null, null]);
+    // The failed pass bound the canvas; the next one cannot know and binds again.
+    expect(bindsBeforeEachCanvasDraw(calls, drawTargets)).toEqual([2, 0]);
+    compositor.destroy();
+  });
+
+  it("sends an unchanged instance no uniforms at all", () => {
+    const { compositor, uniformCalls } = setup();
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    const input = makeDrawInput();
+    instance.update(input);
+    compositor.flush();
+    uniformCalls.length = 0;
+    instance.update(input);
+    compositor.flush();
+    expect(uniformCalls).toEqual([]);
+    compositor.destroy();
+  });
+
+  it("sends each of several different instances only what differs from the one drawn before it", () => {
+    const { compositor, uniformCalls } = setup();
+    const instances = [0, 1, 2].map(() => compositor.register({ canvas: createStub2dCanvas().canvas }));
+    // Same lens and scene size; they differ in where they sit in the shared canvas.
+    const inputs = instances.map((_instance, index) => makeDrawInput({ sceneKey: `s${index}` }));
+    instances.forEach((instance, index) => instance.update(inputs[index]));
+    compositor.flush();
+    uniformCalls.length = 0;
+    instances.forEach((instance, index) => instance.update(inputs[index]));
+    compositor.flush();
+    const names = new Set(uniformCalls.map((call) => call.name));
+    expect([...names]).toEqual(["u_outputRect"]);
+    expect(uniformCalls).toHaveLength(3);
     compositor.destroy();
   });
 });

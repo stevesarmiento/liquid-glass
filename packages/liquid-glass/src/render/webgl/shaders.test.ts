@@ -1,0 +1,157 @@
+import { describe, expect, it } from "vitest";
+
+import { declaredUniforms, preprocess } from "../shaders/test-preprocess";
+import { BLUR_FRAGMENT_SHADER_SOURCE, DOWNSAMPLE_FRAGMENT_SHADER_SOURCE } from "./blur";
+import { glassUniformNames } from "./glass-programs";
+import {
+  GLASS_PROGRAM_KINDS,
+  GLASS_VERTEX_SHADER_SOURCE,
+  glassFragmentSource,
+  glassProgramKind,
+} from "./shaders";
+
+describe("the test preprocessor", () => {
+  it("keeps the branch a flag selects, and drops the directives", () => {
+    const source = "#version 300 es\n#define A 1\n#line 1\nbefore\n#if A\nyes\n#else\nno\n#endif\nafter\n";
+    expect(preprocess(source)).toBe("before\nyes\nafter\n");
+    expect(preprocess(source.replace("A 1", "A 0"))).toBe("before\nno\nafter\n");
+  });
+
+  it("understands #if !NAME and nesting", () => {
+    const source = "#define A 1\n#define B 0\n#if !B\nouter\n#if A\ninner\n#endif\n#else\nnever\n#if A\nnever\n#endif\n#endif\n";
+    expect(preprocess(source)).toBe("outer\ninner\n");
+  });
+
+  it("rejects what it cannot evaluate, and unbalanced blocks", () => {
+    expect(() => preprocess("#if A\n#endif\n")).toThrow(/undefined name/);
+    expect(() => preprocess("#define A 1\n#if A\n")).toThrow(/without a matching #endif/);
+    expect(() => preprocess("#endif\n")).toThrow(/without a matching #if/);
+    expect(() => preprocess("#else\n")).toThrow(/without a matching #if/);
+    expect(() => preprocess("#define A 1\n#if A\n#else\n#else\n#endif\n")).toThrow(/without a matching #if/);
+    expect(() => preprocess("#define A 1\n#if A == 1\n#endif\n")).toThrow(/does not understand/);
+    expect(() => preprocess("#ifdef A\n#endif\n")).toThrow(/does not understand/);
+  });
+
+  it("lists declared uniforms, expanding arrays", () => {
+    const source = "uniform vec2 u_a;\n  uniform float u_b[3];\nuniform float u_c[N + 1];\n// uniform vec4 u_not;\n";
+    expect(declaredUniforms(source, { N: 1 })).toEqual(["u_a", "u_b[0]", "u_b[1]", "u_b[2]", "u_c[0]", "u_c[1]"]);
+    expect(() => declaredUniforms("uniform float u_c[N + 1];")).toThrow(/Cannot size/);
+  });
+});
+
+describe("glassProgramKind", () => {
+  it("maps the mask mode of a draw to its program", () => {
+    expect(glassProgramKind("map")).toBe("merged");
+    expect(glassProgramKind("rect")).toBe("rect");
+    expect(glassProgramKind(undefined)).toBe("rect");
+  });
+
+  it("covers every kind", () => {
+    expect([...GLASS_PROGRAM_KINDS].sort()).toEqual(["merged", "rect"]);
+  });
+});
+
+describe("glass shader sources", () => {
+  it("target GLSL ES 3.00 (WebGL2), with the kind's flag defined before the body", () => {
+    expect(GLASS_VERTEX_SHADER_SOURCE.startsWith("#version 300 es\n#line 1\n")).toBe(true);
+    expect(glassFragmentSource("rect").startsWith("#version 300 es\n#define MERGED 0\n#line 1\n")).toBe(true);
+    expect(glassFragmentSource("merged").startsWith("#version 300 es\n#define MERGED 1\n#line 1\n")).toBe(true);
+    expect(BLUR_FRAGMENT_SHADER_SOURCE.startsWith("#version 300 es\n")).toBe(true);
+    expect(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE.startsWith("#version 300 es\n")).toBe(true);
+  });
+
+  it("are one file compiled two ways: the kinds differ only in the flag", () => {
+    const rect = glassFragmentSource("rect");
+    const merged = glassFragmentSource("merged");
+    expect(rect).not.toBe(merged);
+    expect(rect.replace("#define MERGED 0\n", "#define MERGED 1\n")).toBe(merged);
+  });
+
+  it("hand back the same string every time (it is the program's identity in caches)", () => {
+    expect(glassFragmentSource("rect")).toBe(glassFragmentSource("rect"));
+  });
+
+  it.each(GLASS_PROGRAM_KINDS)("the %s program declares exactly the uniforms the renderer sets for it", (kind) => {
+    const effective = preprocess(glassFragmentSource(kind));
+    expect(declaredUniforms(effective).sort()).toEqual([...glassUniformNames(kind)].sort());
+  });
+
+  it.each(GLASS_PROGRAM_KINDS)("the %s program uses every uniform it declares", (kind) => {
+    const effective = preprocess(glassFragmentSource(kind));
+    const body = effective
+      .split("\n")
+      .filter((line) => !/^\s*uniform\s/.test(line) && !/^\s*\/\//.test(line))
+      .join("\n");
+    for (const name of declaredUniforms(effective)) {
+      const base = name.replace(/\[\d+\]$/, "");
+      expect(body, `${kind}: ${base}`).toMatch(new RegExp(`\\b${base}\\b`));
+    }
+  });
+
+  it("the rect program has the rounded-rect mask and none of the chrome", () => {
+    const rect = preprocess(glassFragmentSource("rect"));
+    expect(rect).toContain("roundedRectSdf");
+    expect(rect).toContain("uniform float u_radius;");
+    for (const name of ["u_alphaDistRange", "u_tintColor", "u_shadowColor", "u_glowColor", "u_borderColor", "dFdx"]) {
+      expect(rect, name).not.toContain(name);
+    }
+    // One read of the map: the merged program's second one is for the shadow.
+    expect(rect.match(/texture\(u_map,/g)).toHaveLength(1);
+    // Premultiplied output, nothing under the glass.
+    expect(rect).toContain("o_color = vec4(color * mask, mask);");
+    // Outside the mask it writes transparent black.
+    expect(rect).toContain("o_color = vec4(0.0);");
+  });
+
+  it("the merged program has the distance mask and the chrome, and no rect mask", () => {
+    const merged = preprocess(glassFragmentSource("merged"));
+    expect(merged).not.toContain("roundedRectSdf");
+    expect(merged).not.toContain("u_radius");
+    expect(merged).toContain("u_alphaDistRange");
+    expect(merged.match(/texture\(u_map,/g)).toHaveLength(2);
+    expect(merged).toContain("o_color = vec4(color * mask + u_shadowColor.rgb * shadowAlpha * (1.0 - mask), outAlpha);");
+  });
+
+  it("no program picks its mask at run time any more", () => {
+    for (const kind of GLASS_PROGRAM_KINDS) expect(glassFragmentSource(kind)).not.toContain("u_maskMode");
+  });
+
+  it.each(GLASS_PROGRAM_KINDS)("the %s program keeps the specular and chroma math of the CPU path", (kind) => {
+    const effective = preprocess(glassFragmentSource(kind));
+    // Specular math matches render-utils specularAlpha.
+    expect(effective).toContain("min(0.52, spec * 0.52)");
+    // Per-channel chroma sampling of the blurred scene.
+    expect(effective).toContain("displacement * u_chromaScale.r)).r;");
+    expect(effective).toContain("displacement * u_chromaScale.g)).g;");
+    expect(effective).toContain("displacement * u_chromaScale.b)).b;");
+  });
+
+  it.each(GLASS_PROGRAM_KINDS)("the %s program reads the scene once when the three chroma scales are equal", (kind) => {
+    const effective = preprocess(glassFragmentSource(kind));
+    const start = effective.indexOf("if (u_chromaScale.r == u_chromaScale.b) {");
+    expect(start).toBeGreaterThan(-1);
+    const otherwise = effective.indexOf("} else {", start);
+    const end = effective.indexOf("\n  }\n", otherwise);
+    const single = effective.slice(start, otherwise);
+    const triple = effective.slice(otherwise, end);
+    expect(single.match(/texture\(u_scene,/g)).toHaveLength(1);
+    expect(single).toContain("displacement * u_chromaScale.b)).rgb;");
+    expect(triple.match(/texture\(u_scene,/g)).toHaveLength(3);
+    // The scene is read nowhere else.
+    expect(effective.match(/texture\(u_scene,/g)).toHaveLength(4);
+  });
+
+  it.each(GLASS_PROGRAM_KINDS)("every scene read of the %s program goes through the blur stage's mapping", (kind) => {
+    const effective = preprocess(glassFragmentSource(kind));
+    const reads = effective.match(/texture\(u_scene,[^;]*;/g) ?? [];
+    expect(reads).toHaveLength(4);
+    for (const read of reads) expect(read).toMatch(/^texture\(u_scene, sceneUv\(/);
+    expect(effective).toContain("return clamp(cssPos / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw;");
+  });
+
+  it.each(GLASS_PROGRAM_KINDS)("the %s program takes its position from the pixel, not a varying", (kind) => {
+    const effective = preprocess(glassFragmentSource(kind));
+    expect(effective).toContain("vec2 uv = (gl_FragCoord.xy - u_outputRect.xy) / u_outputRect.zw;");
+    expect(effective).not.toContain("v_uv");
+  });
+});

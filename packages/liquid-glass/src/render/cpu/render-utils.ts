@@ -215,7 +215,7 @@ export function sampleMapDistance(
  * Blob coverage (0..1) at a lens-local CSS position, rebuilt from the
  * alpha-encoded signed distance with a crisp ~1px antialiased edge — NOT the
  * raw alpha ramp, which now spans the full ±distRange band. CPU mirror of the
- * WebGL shader's `u_maskMode == 1` mask.
+ * merged (`MERGED 1`) WebGL shader's mask.
  */
 export function sampleMapCoverage(
   map: DisplacementMap,

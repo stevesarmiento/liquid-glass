@@ -364,21 +364,32 @@ WebGL capabilities and limitations:
   finer than that. The result stays within 4 of 255 levels of an exact
   Gaussian at every `blur` and pixel ratio, which
   `blur-quality.browser.test.ts` checks in Chrome, Safari and Firefox.
+- The glass pass is two shader programs built from one source
+  (`render/shaders/glass.frag.glsl`): one for a single rounded rect, one for
+  merged shapes and their chrome. A rect lens runs a shader well under half
+  the size, with 12 uniforms instead of 40. With `chroma: 0` either program reads the
+  backdrop once per pixel instead of three times; the adaptive quality
+  governor's first step down is exactly that. A uniform is only sent when its
+  value changed since the last pass with that program.
 
 For direct use, `createWebglGlassRenderer(canvas, options)` returns a
-renderer (or `null`) with `render`, `clear`, `isContextLost`, `isReady`, and
-`destroy`; `renderLocalGlassWebgl` is the component-local twin of
-`renderLocalGlassCanvas`.
+renderer (or `null`) with `render`, `prepare`, `clear`, `isContextLost`,
+`isReady`, and `destroy`; `renderLocalGlassWebgl` is the component-local twin
+of `renderLocalGlassCanvas`. `options.maskMode` (`"rect"` by default, or
+`"map"`) says which glass program to build first; the other is built the
+first time a draw needs it.
 
 ### Startup and preloading
 
-WebGL glass needs three shader programs. Chrome and Safari build them in the
-background (`KHR_parallel_shader_compile`), so mounting the first glass
-component does not stall the page while the compiler runs. Until they are
-done, a component shows its surface (tint, border, highlight) without
-refraction, and draws as soon as they are; if they fail to build it switches
-to the CPU canvas. Firefox has no way to report progress, so there the
-programs are built on the spot, as before.
+WebGL glass needs shader programs: two for the blur, one for rect glass, and
+one for merged shapes (`GlassDropdown`, multi-lens blends). Chrome and Safari
+build them in the background (`KHR_parallel_shader_compile`), so mounting the
+first glass component does not stall the page while the compiler runs. Until
+they are done, a component shows its surface (tint, border, highlight)
+without refraction, and draws as soon as they are; if they fail to build it
+switches to the CPU canvas. Firefox has no way to report progress, so there
+the programs are built on the spot: the first three with the context, and the
+merged one when a merged shape is first drawn.
 
 To have glass draw on its very first frame, start that work early:
 
@@ -403,6 +414,11 @@ When driving the pieces yourself:
 - `createWebglGlassRenderer` takes `onReady`, called once if the renderer was
   created before its programs were done. A `render()` before then waits for
   them, so draw from `onReady` to keep the main thread free.
+- `renderer.prepare(maskMode)` says whether a draw with that mask mode would
+  go ahead without waiting. If its program is not built yet it starts the
+  build and returns `false`, and `onReady` is called again when it is done.
+  Call it before each `render()`:
+  `if (renderer.prepare("map")) renderer.render(input)`.
 - `getGlassPerfSnapshot().programs` reports the builds: how many, whether
   they ran in the background, the main-thread time they took, and the time
   until they were usable.

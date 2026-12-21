@@ -25,8 +25,27 @@ import {
   type BlurStage,
   type BlurredScene,
 } from "./blur";
+import {
+  addGlassProgram,
+  createGlassPrograms,
+  deleteGlassPrograms,
+  glassProgramsSettled,
+  requestGlassProgram,
+  requireGlassProgram,
+  setUniform1f,
+  setUniform1i,
+  setUniform2f,
+  setUniform3f,
+  setUniform4f,
+  type GlassPrograms,
+} from "./glass-programs";
 import { beginProgramBuild, pollUntil } from "./programs";
-import { GLASS_FRAGMENT_SHADER_SOURCE, GLASS_VERTEX_SHADER_SOURCE } from "./shaders";
+import {
+  GLASS_VERTEX_SHADER_SOURCE,
+  glassFragmentSource,
+  glassProgramKind,
+  type GlassProgramKind,
+} from "./shaders";
 
 /**
  * GPU renderer for the glass lens. Mirrors the CPU canvas path
@@ -43,6 +62,9 @@ import { GLASS_FRAGMENT_SHADER_SOURCE, GLASS_VERTEX_SHADER_SOURCE } from "./shad
  * - the shader programs build without stalling the main thread where the
  *   browser allows it (see programs.ts); until they are done the renderer
  *   is not ready (`isReady()`), and a `render()` waits for them
+ * - the glass pass has one program per mask mode, built when first needed
+ *   (see glass-programs.ts): `prepare()` says whether a draw can go ahead
+ *   without waiting
  *
  * The module makes no DOM assumptions beyond the canvas it is given, so it is
  * SSR-safe to import (no GL or window access at module scope).
@@ -68,11 +90,18 @@ export interface WebglGlassRendererOptions {
   /** Called when the GL context is restored and resources were rebuilt. */
   onContextRestored?: () => void;
   /**
-   * Called once when a renderer that was created not yet ready (see
-   * `isReady`) becomes ready. Not called when the renderer was ready from
-   * the start, nor when a `render()` waited for it.
+   * Called when a renderer that was created not yet ready (see `isReady`)
+   * becomes ready, and when a program that `prepare()` started building is
+   * done. Not called when the renderer was ready from the start, nor when a
+   * `render()` waited instead.
    */
   onReady?: () => void;
+  /**
+   * The mask mode of the draws to expect (default `"rect"`). The glass pass
+   * has one shader program per mask mode; this one is built with the
+   * renderer, the other the first time a draw needs it.
+   */
+  maskMode?: "rect" | "map";
 }
 
 export interface WebglGlassRenderer {
@@ -85,6 +114,13 @@ export interface WebglGlassRenderer {
    * thread for as long as they take; to avoid that, draw from `onReady`.
    */
   isReady(): boolean;
+  /**
+   * Whether a `render()` with this mask mode can go ahead without waiting.
+   * If its shader program is not built yet this starts building it and
+   * returns false; `onReady` is called once it is done. Where the browser
+   * cannot build in the background the program is built here, on the spot.
+   */
+  prepare(maskMode?: "rect" | "map"): boolean;
   render(input: WebglGlassDrawInput): void;
   clear(): void;
   destroy(): void;
@@ -118,50 +154,10 @@ const REQUIRED_GL_METHODS = [
   "drawArrays",
 ] as const;
 
-interface GlassUniforms {
-  scene: WebGLUniformLocation | null;
-  map: WebGLUniformLocation | null;
-  sceneSize: WebGLUniformLocation | null;
-  sceneUv: WebGLUniformLocation | null;
-  viewportOrigin: WebGLUniformLocation | null;
-  viewportSize: WebGLUniformLocation | null;
-  outputRect: WebGLUniformLocation | null;
-  lensOrigin: WebGLUniformLocation | null;
-  lensSize: WebGLUniformLocation | null;
-  radius: WebGLUniformLocation | null;
-  ratio: WebGLUniformLocation | null;
-  chromaScale: WebGLUniformLocation | null;
-  maskMode: WebGLUniformLocation | null;
-  alphaDistRange: WebGLUniformLocation | null;
-  tintColor: WebGLUniformLocation | null;
-  borderColor: WebGLUniformLocation | null;
-  borderWidth: WebGLUniformLocation | null;
-  highlightColor: WebGLUniformLocation | null;
-  highlightStrength: WebGLUniformLocation | null;
-  lightDir: WebGLUniformLocation | null;
-  highlightSpread: WebGLUniformLocation | null;
-  highlightCore: WebGLUniformLocation | null;
-  highlightAniso: WebGLUniformLocation | null;
-  glassLensCount: WebGLUniformLocation | null;
-  glassLensRect: Array<WebGLUniformLocation | null>;
-  glowColor: WebGLUniformLocation | null;
-  glowAnchor: WebGLUniformLocation | null;
-  glowRadii: WebGLUniformLocation | null;
-  glowRotation: WebGLUniformLocation | null;
-  saturation: WebGLUniformLocation | null;
-  innerBrightness: WebGLUniformLocation | null;
-  innerLight: WebGLUniformLocation | null;
-  innerLightPos: WebGLUniformLocation | null;
-  innerLightRadius: WebGLUniformLocation | null;
-  shadowColor: WebGLUniformLocation | null;
-  shadowOffset: WebGLUniformLocation | null;
-  shadowBlur: WebGLUniformLocation | null;
-}
-
 /** @internal Shared with the glass compositor (glass-compositor.ts). */
 export interface GlResources {
-  glassProgram: WebGLProgram;
-  glassUniforms: GlassUniforms;
+  /** The glass pass's programs, one per mask mode (see glass-programs.ts). */
+  glass: GlassPrograms;
   quadBuffer: WebGLBuffer;
   vao: WebGLVertexArrayObject;
   /** The blur program and its shared scratch objects (see blur.ts). */
@@ -182,6 +178,14 @@ export interface GlassPassTarget {
   /** Bottom-left corner of the output rectangle, GL window coordinates (y up), device pixels. */
   originX?: number;
   originY?: number;
+  /**
+   * The canvas is already the draw target: the last thing to touch this
+   * context's framebuffer binding was another glass pass. The pass then
+   * leaves the binding alone. Binding the canvas again is not free
+   * everywhere: in Firefox each bind makes the next draw about 40
+   * microseconds dearer, more than the rest of the pass put together.
+   */
+  canvasBound?: boolean;
 }
 
 export function createWebglGlassRenderer(
@@ -199,7 +203,17 @@ export function createWebglGlassRenderer(
   /** A build still in progress, and what to do once it is usable. */
   let pending: { build: PendingResources; whenBuilt: () => void } | null = null;
   let stopPolling: (() => void) | null = null;
+  /** Stops waiting for a glass program that `prepare()` started building. */
+  let stopProgramPolling: (() => void) | null = null;
   const loseContextExt = safeGetLoseContextExtension(gl);
+  const firstKind = glassProgramKind(options.maskMode);
+
+  /** The shader programs did not build: report it the way a lost context is reported. */
+  const fail = (): void => {
+    if (failed) return;
+    failed = true;
+    options.onContextLost?.();
+  };
 
   /**
    * Starts building the GL resources. Where the browser can report progress
@@ -208,7 +222,7 @@ export function createWebglGlassRenderer(
    * when the build cannot start, or fails on the spot.
    */
   const beginBuild = (whenBuilt: () => void): void => {
-    const build = beginResources(gl);
+    const build = beginResources(gl, [firstKind]);
     if (!build.parallel) {
       resources = build.finish();
       whenBuilt();
@@ -234,8 +248,7 @@ export function createWebglGlassRenderer(
       return true;
     } catch {
       resources = null;
-      failed = true;
-      options.onContextLost?.();
+      fail();
       return false;
     }
   };
@@ -243,6 +256,8 @@ export function createWebglGlassRenderer(
   const dropBuild = (): void => {
     stopPolling?.();
     stopPolling = null;
+    stopProgramPolling?.();
+    stopProgramPolling = null;
     pending = null;
   };
 
@@ -295,6 +310,31 @@ export function createWebglGlassRenderer(
     isReady() {
       return resources !== null && !destroyed && !contextLost;
     },
+    prepare(maskMode) {
+      if (destroyed || failed) return false;
+      if (!resources) {
+        // The renderer itself is still building, and `onReady` is on its
+        // way. A mode it was not created for has its program started now.
+        pending?.build.wantGlassProgram(glassProgramKind(maskMode));
+        return false;
+      }
+      if (contextLost) return false;
+      const r = resources;
+      try {
+        if (requestGlassProgram(gl, r.glass, glassProgramKind(maskMode))) return true;
+      } catch {
+        fail();
+        return false;
+      }
+      stopProgramPolling ??= pollUntil(() => {
+        if (resources !== r) return true;
+        if (!glassProgramsSettled(r.glass)) return false;
+        stopProgramPolling = null;
+        options.onReady?.();
+        return true;
+      });
+      return false;
+    },
     render(input) {
       if (destroyed || contextLost || failed) return;
       if (typeof gl.isContextLost === "function" && gl.isContextLost()) {
@@ -304,6 +344,13 @@ export function createWebglGlassRenderer(
       // Asked to draw before the programs are done: wait for them here.
       if (!settle() || !resources) return;
       const r = resources;
+      // Likewise for this draw's glass program, if nothing built it yet.
+      try {
+        requireGlassProgram(gl, r.glass, glassProgramKind(input.maskMode));
+      } catch {
+        fail();
+        return;
+      }
       const pixelRatio = clampPixelRatio(input.pixelRatio ?? options.pixelRatio ?? defaultPixelRatio());
       const sceneW = Math.max(1, Math.round(input.sceneWidth * pixelRatio));
       const sceneH = Math.max(1, Math.round(input.sceneHeight * pixelRatio));
@@ -419,52 +466,90 @@ export interface PendingResources {
   isComplete(): boolean;
   /** The resources. Waits for programs still building; throws if one failed. */
   finish(): GlResources;
+  /**
+   * Says a draw of this kind is on its way. If the build was not started
+   * with that kind's glass program, this starts it now, alongside the
+   * others, so it does not have to start from nothing once they are done.
+   * Never waits and never throws: a program that does not build is
+   * reported by the draw that asks for it.
+   */
+  wantGlassProgram(kind: GlassProgramKind): void;
   /** Releases what the build created. */
   cancel(): void;
 }
 
 /**
- * @internal Shared with the glass compositor. Starts compiling the three
- * shader programs and returns at once; nothing else is created until
- * `finish()`. Throws when the context cannot even create the shaders.
+ * @internal Shared with the glass compositor. Starts compiling the blur
+ * stage's two programs and a glass program for each of `kinds`, and returns
+ * at once; nothing else is created until `finish()`. Glass programs of other
+ * kinds are built when a draw first needs one. Throws when the context
+ * cannot even create the shaders.
  */
-export function beginResources(gl: WebGL2RenderingContext): PendingResources {
+export function beginResources(
+  gl: WebGL2RenderingContext,
+  kinds: readonly GlassProgramKind[] = ["rect"],
+): PendingResources {
+  const glassKinds = [...new Set(kinds)];
   const build = beginProgramBuild(gl, GLASS_VERTEX_SHADER_SOURCE, [
     DOWNSAMPLE_FRAGMENT_SHADER_SOURCE,
     BLUR_FRAGMENT_SHADER_SOURCE,
-    GLASS_FRAGMENT_SHADER_SOURCE,
+    ...glassKinds.map(glassFragmentSource),
   ]);
+  // Glass programs asked for while this build is going on. The ones it was
+  // started with join them in `finish()`.
+  const glass = createGlassPrograms();
+  let over = false;
   return {
     parallel: build.parallel,
     isComplete: () => build.isComplete(),
     finish() {
-      const [downsampleProgram, blurProgram, glassProgram] = build.finish();
+      over = true;
+      let programs: WebGLProgram[] = [];
       try {
-        return assembleResources(gl, downsampleProgram, blurProgram, glassProgram);
+        programs = build.finish();
+        return assembleResources(gl, programs[0], programs[1], glass, glassKinds, programs.slice(2));
       } catch (error) {
         // Nothing else would ever release the programs.
         try {
-          for (const program of [downsampleProgram, blurProgram, glassProgram]) gl.deleteProgram(program);
+          for (const program of programs) gl.deleteProgram(program);
         } catch {
           // Lost context — nothing to release.
         }
+        deleteGlassPrograms(gl, glass);
         throw error;
       }
     },
-    cancel: () => build.cancel(),
+    wantGlassProgram(kind) {
+      if (over || glassKinds.includes(kind)) return;
+      try {
+        requestGlassProgram(gl, glass, kind);
+      } catch {
+        // Remembered in `glass`: the draw that needs it gets the error.
+      }
+    },
+    cancel() {
+      over = true;
+      build.cancel();
+      deleteGlassPrograms(gl, glass);
+    },
   };
 }
 
 /** @internal Shared with the glass compositor. Builds the resources, waiting for the shader programs. */
-export function createResources(gl: WebGL2RenderingContext): GlResources {
-  return beginResources(gl).finish();
+export function createResources(
+  gl: WebGL2RenderingContext,
+  kinds: readonly GlassProgramKind[] = ["rect"],
+): GlResources {
+  return beginResources(gl, kinds).finish();
 }
 
 function assembleResources(
   gl: WebGL2RenderingContext,
   downsampleProgram: WebGLProgram,
   blurProgram: WebGLProgram,
-  glassProgram: WebGLProgram,
+  glass: GlassPrograms,
+  glassKinds: readonly GlassProgramKind[],
+  glassPrograms: readonly WebGLProgram[],
 ): GlResources {
   const quadBuffer = requireResource(gl.createBuffer(), "buffer");
   gl.bindBuffer(gl.ARRAY_BUFFER, quadBuffer);
@@ -478,64 +563,16 @@ function assembleResources(
   const mapTexture = createLinearTexture(gl);
   const blur = createBlurStage(gl, { downsample: downsampleProgram, blur: blurProgram });
   const scene = createBlurredScene(gl);
+  glassKinds.forEach((kind, index) => addGlassProgram(gl, glass, kind, glassPrograms[index]));
 
-  return {
-    glassProgram,
-    glassUniforms: {
-      scene: gl.getUniformLocation(glassProgram, "u_scene"),
-      map: gl.getUniformLocation(glassProgram, "u_map"),
-      sceneSize: gl.getUniformLocation(glassProgram, "u_sceneSize"),
-      sceneUv: gl.getUniformLocation(glassProgram, "u_sceneUv"),
-      viewportOrigin: gl.getUniformLocation(glassProgram, "u_viewportOrigin"),
-      viewportSize: gl.getUniformLocation(glassProgram, "u_viewportSize"),
-      outputRect: gl.getUniformLocation(glassProgram, "u_outputRect"),
-      lensOrigin: gl.getUniformLocation(glassProgram, "u_lensOrigin"),
-      lensSize: gl.getUniformLocation(glassProgram, "u_lensSize"),
-      radius: gl.getUniformLocation(glassProgram, "u_radius"),
-      ratio: gl.getUniformLocation(glassProgram, "u_ratio"),
-      chromaScale: gl.getUniformLocation(glassProgram, "u_chromaScale"),
-      maskMode: gl.getUniformLocation(glassProgram, "u_maskMode"),
-      alphaDistRange: gl.getUniformLocation(glassProgram, "u_alphaDistRange"),
-      tintColor: gl.getUniformLocation(glassProgram, "u_tintColor"),
-      borderColor: gl.getUniformLocation(glassProgram, "u_borderColor"),
-      borderWidth: gl.getUniformLocation(glassProgram, "u_borderWidth"),
-      highlightColor: gl.getUniformLocation(glassProgram, "u_highlightColor"),
-      highlightStrength: gl.getUniformLocation(glassProgram, "u_highlightStrength"),
-      lightDir: gl.getUniformLocation(glassProgram, "u_lightDir"),
-      highlightSpread: gl.getUniformLocation(glassProgram, "u_highlightSpread"),
-      highlightCore: gl.getUniformLocation(glassProgram, "u_highlightCore"),
-      highlightAniso: gl.getUniformLocation(glassProgram, "u_highlightAniso"),
-      glassLensCount: gl.getUniformLocation(glassProgram, "u_glassLensCount"),
-      glassLensRect: [0, 1, 2, 3].map((i) =>
-        gl.getUniformLocation(glassProgram, `u_glassLensRect[${i}]`),
-      ),
-      glowColor: gl.getUniformLocation(glassProgram, "u_glowColor"),
-      glowAnchor: gl.getUniformLocation(glassProgram, "u_glowAnchor"),
-      glowRadii: gl.getUniformLocation(glassProgram, "u_glowRadii"),
-      glowRotation: gl.getUniformLocation(glassProgram, "u_glowRotation"),
-      saturation: gl.getUniformLocation(glassProgram, "u_saturation"),
-      innerBrightness: gl.getUniformLocation(glassProgram, "u_innerBrightness"),
-      innerLight: gl.getUniformLocation(glassProgram, "u_innerLight"),
-      innerLightPos: gl.getUniformLocation(glassProgram, "u_innerLightPos"),
-      innerLightRadius: gl.getUniformLocation(glassProgram, "u_innerLightRadius"),
-      shadowColor: gl.getUniformLocation(glassProgram, "u_shadowColor"),
-      shadowOffset: gl.getUniformLocation(glassProgram, "u_shadowOffset"),
-      shadowBlur: gl.getUniformLocation(glassProgram, "u_shadowBlur"),
-    },
-    quadBuffer,
-    vao,
-    blur,
-    scene,
-    mapTexture,
-    uploadedMap: null,
-  };
+  return { glass, quadBuffer, vao, blur, scene, mapTexture, uploadedMap: null };
 }
 
 /** @internal Shared with the glass compositor. */
 export function deleteResources(gl: WebGL2RenderingContext, r: GlResources): void {
   try {
     deleteBlurStage(gl, r.blur);
-    gl.deleteProgram(r.glassProgram);
+    deleteGlassPrograms(gl, r.glass);
     gl.deleteBuffer(r.quadBuffer);
     gl.deleteVertexArray(r.vao);
     gl.deleteTexture(r.mapTexture);
@@ -569,12 +606,27 @@ export function uploadMapTexture(gl: WebGL2RenderingContext, texture: WebGLTextu
   );
 }
 
+// Defaults for chrome a merged draw leaves out (allocated once, not per draw).
+const NO_COLOR: readonly number[] = [0, 0, 0, 0];
+const WHITE: readonly number[] = [1, 1, 1];
+const LIGHT_FROM_ABOVE: readonly number[] = [0, -1];
+const ONES: readonly number[] = [1, 1];
+const CENTRE: readonly number[] = [0.5, 0.5];
+const ORIGIN: readonly number[] = [0, 0];
+const NO_LENS_RECTS: NonNullable<WebglGlassDrawInput["lensRects"]> = [];
+const LENS_RECT_UNIFORMS = [
+  "u_glassLensRect[0]",
+  "u_glassLensRect[1]",
+  "u_glassLensRect[2]",
+  "u_glassLensRect[3]",
+] as const;
+
 /**
  * @internal Shared with the glass compositor, which passes pooled map
  * textures instead of the per-renderer `r.mapTexture`, and an origin so many
  * instances can be drawn into separate regions of one canvas (see
  * `GlassPassTarget`). The pass fills exactly that `outW` × `outH` region and
- * nothing outside it.
+ * nothing outside it. Throws if the draw's glass program does not build.
  */
 export function drawGlassPass(
   gl: WebGL2RenderingContext,
@@ -603,97 +655,94 @@ export function drawGlassPass(
   const ratioX = rawBaseScale > 0 ? clamped.scaleX / rawBaseScale : 0;
   const ratioY = rawBaseScale > 0 ? clamped.scaleY / rawBaseScale : 0;
   const radius = Math.max(0, Math.min(geometry.radius, geometry.width / 2, geometry.height / 2));
+  // Waits for the program if nothing built it yet; callers that must not
+  // wait ask `requestGlassProgram` first.
+  const p = requireGlassProgram(gl, r.glass, glassProgramKind(input.maskMode));
 
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (!target.canvasBound) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(originX, originY, outW, outH);
   gl.disable(gl.BLEND);
-  gl.useProgram(r.glassProgram);
+  gl.useProgram(p.program);
   gl.bindVertexArray(r.vao);
 
   gl.activeTexture(gl.TEXTURE0);
   const scene = target.scene ?? r.scene;
   gl.bindTexture(gl.TEXTURE_2D, scene.texture);
-  gl.uniform1i(r.glassUniforms.scene, 0);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, target.mapTexture ?? r.mapTexture);
-  gl.uniform1i(r.glassUniforms.map, 1);
 
-  gl.uniform2f(r.glassUniforms.sceneSize, Math.max(1e-6, input.sceneWidth), Math.max(1e-6, input.sceneHeight));
-  gl.uniform4f(
-    r.glassUniforms.sceneUv,
-    scene.uvScale[0],
-    scene.uvScale[1],
-    scene.uvOffset[0],
-    scene.uvOffset[1],
-  );
-  gl.uniform2f(r.glassUniforms.viewportOrigin, viewport.left, viewport.top);
-  gl.uniform2f(r.glassUniforms.viewportSize, viewport.width, viewport.height);
-  gl.uniform4f(r.glassUniforms.outputRect, originX, originY, outW, outH);
-  gl.uniform2f(r.glassUniforms.lensOrigin, geometry.left, geometry.top);
-  gl.uniform2f(r.glassUniforms.lensSize, Math.max(1e-6, geometry.width), Math.max(1e-6, geometry.height));
-  gl.uniform1f(r.glassUniforms.radius, radius);
-  gl.uniform2f(r.glassUniforms.ratio, ratioX, ratioY);
-  gl.uniform3f(
-    r.glassUniforms.chromaScale,
+  // Every uniform goes through a setter that skips the GL call when the
+  // program already holds the value (see glass-programs.ts).
+  setUniform1i(gl, p, "u_scene", 0);
+  setUniform1i(gl, p, "u_map", 1);
+  setUniform2f(gl, p, "u_sceneSize", Math.max(1e-6, input.sceneWidth), Math.max(1e-6, input.sceneHeight));
+  setUniform4f(gl, p, "u_sceneUv", scene.uvScale[0], scene.uvScale[1], scene.uvOffset[0], scene.uvOffset[1]);
+  setUniform2f(gl, p, "u_viewportOrigin", viewport.left, viewport.top);
+  setUniform2f(gl, p, "u_viewportSize", viewport.width, viewport.height);
+  setUniform4f(gl, p, "u_outputRect", originX, originY, outW, outH);
+  setUniform2f(gl, p, "u_lensOrigin", geometry.left, geometry.top);
+  setUniform2f(gl, p, "u_lensSize", Math.max(1e-6, geometry.width), Math.max(1e-6, geometry.height));
+  setUniform2f(gl, p, "u_ratio", ratioX, ratioY);
+  // Equal components (chroma 0) make the shader read the scene once
+  // instead of three times.
+  setUniform3f(
+    gl,
+    p,
+    "u_chromaScale",
     baseScale * (1 + 0.2 * lens.chroma),
     baseScale * (1 + 0.1 * lens.chroma),
     baseScale,
   );
-  gl.uniform1i(r.glassUniforms.maskMode, input.maskMode === "map" ? 1 : 0);
 
-  // Chrome uniforms: zero alphas / zero strength are exact no-ops in the
-  // shader, so the rect-mask path stays byte-identical to the pre-chrome one.
-  const chrome = input.chrome;
-  gl.uniform1f(r.glassUniforms.alphaDistRange, input.alphaDistRange ?? MERGED_ALPHA_DISTANCE_RANGE);
-  const tint = chrome?.tint ?? [0, 0, 0, 0];
-  gl.uniform4f(r.glassUniforms.tintColor, tint[0], tint[1], tint[2], tint[3]);
-  const border = chrome?.border ?? [0, 0, 0, 0];
-  gl.uniform4f(r.glassUniforms.borderColor, border[0], border[1], border[2], border[3]);
-  gl.uniform1f(r.glassUniforms.borderWidth, chrome?.borderWidth ?? 0);
-  const highlight = chrome?.highlight ?? [1, 1, 1];
-  gl.uniform3f(r.glassUniforms.highlightColor, highlight[0], highlight[1], highlight[2]);
-  gl.uniform1f(r.glassUniforms.highlightStrength, chrome?.highlightStrength ?? 0);
-  const lightDir = chrome?.lightDir ?? [0, -1];
-  gl.uniform2f(r.glassUniforms.lightDir, lightDir[0], lightDir[1]);
-  gl.uniform1f(r.glassUniforms.highlightSpread, chrome?.highlightSpread ?? 0);
-  gl.uniform1f(r.glassUniforms.highlightCore, chrome?.highlightCore ?? 0);
-  const aniso = chrome?.highlightAniso ?? [1, 1];
-  gl.uniform2f(r.glassUniforms.highlightAniso, aniso[0], aniso[1]);
-  // Interior glow: per-lens rects + gradient params. A zero lens count (or
-  // zero glow alpha) keeps the glow loop inert; the shader only evaluates it
-  // in mask mode 1 anyway.
-  const lensRects = input.lensRects ?? [];
-  const lensCount = Math.min(4, lensRects.length);
-  gl.uniform1i(r.glassUniforms.glassLensCount, lensCount);
-  for (let i = 0; i < 4; i += 1) {
-    const rect = i < lensCount ? lensRects[i] : null;
-    gl.uniform4f(
-      r.glassUniforms.glassLensRect[i],
-      rect?.x ?? 0,
-      rect?.y ?? 0,
-      rect?.halfW ?? 0,
-      rect?.halfH ?? 0,
-    );
+  if (p.kind === "rect") {
+    setUniform1f(gl, p, "u_radius", radius);
+  } else {
+    // Chrome: zero alphas / zero strength are exact no-ops in the shader.
+    const chrome = input.chrome;
+    setUniform1f(gl, p, "u_alphaDistRange", input.alphaDistRange ?? MERGED_ALPHA_DISTANCE_RANGE);
+    const tint = chrome?.tint ?? NO_COLOR;
+    setUniform4f(gl, p, "u_tintColor", tint[0], tint[1], tint[2], tint[3]);
+    const border = chrome?.border ?? NO_COLOR;
+    setUniform4f(gl, p, "u_borderColor", border[0], border[1], border[2], border[3]);
+    setUniform1f(gl, p, "u_borderWidth", chrome?.borderWidth ?? 0);
+    const highlight = chrome?.highlight ?? WHITE;
+    setUniform3f(gl, p, "u_highlightColor", highlight[0], highlight[1], highlight[2]);
+    setUniform1f(gl, p, "u_highlightStrength", chrome?.highlightStrength ?? 0);
+    const lightDir = chrome?.lightDir ?? LIGHT_FROM_ABOVE;
+    setUniform2f(gl, p, "u_lightDir", lightDir[0], lightDir[1]);
+    setUniform1f(gl, p, "u_highlightSpread", chrome?.highlightSpread ?? 0);
+    setUniform1f(gl, p, "u_highlightCore", chrome?.highlightCore ?? 0);
+    const aniso = chrome?.highlightAniso ?? ONES;
+    setUniform2f(gl, p, "u_highlightAniso", aniso[0], aniso[1]);
+    // Interior glow: per-lens rects + gradient params. A zero lens count (or
+    // zero glow alpha) keeps the glow loop inert.
+    const lensRects = input.lensRects ?? NO_LENS_RECTS;
+    const lensCount = Math.min(4, lensRects.length);
+    setUniform1i(gl, p, "u_glassLensCount", lensCount);
+    for (let i = 0; i < 4; i += 1) {
+      const rect = i < lensCount ? lensRects[i] : null;
+      setUniform4f(gl, p, LENS_RECT_UNIFORMS[i], rect?.x ?? 0, rect?.y ?? 0, rect?.halfW ?? 0, rect?.halfH ?? 0);
+    }
+    const glowColor = chrome?.glowColor ?? NO_COLOR;
+    setUniform4f(gl, p, "u_glowColor", glowColor[0], glowColor[1], glowColor[2], glowColor[3]);
+    const glowAnchor = chrome?.glowAnchor ?? CENTRE;
+    setUniform2f(gl, p, "u_glowAnchor", glowAnchor[0], glowAnchor[1]);
+    const glowRadii = chrome?.glowRadii ?? ONES;
+    setUniform2f(gl, p, "u_glowRadii", glowRadii[0], glowRadii[1]);
+    setUniform1f(gl, p, "u_glowRotation", chrome?.glowRotation ?? 0);
+    setUniform1f(gl, p, "u_saturation", chrome?.saturation ?? 1);
+    setUniform1f(gl, p, "u_innerBrightness", chrome?.innerBrightness ?? 0);
+    const innerLight = chrome?.innerLight ?? NO_COLOR;
+    setUniform4f(gl, p, "u_innerLight", innerLight[0], innerLight[1], innerLight[2], innerLight[3]);
+    const innerLightPos = chrome?.innerLightPos ?? ORIGIN;
+    setUniform2f(gl, p, "u_innerLightPos", innerLightPos[0], innerLightPos[1]);
+    setUniform1f(gl, p, "u_innerLightRadius", chrome?.innerLightRadius ?? 110);
+    const shadowColor = chrome?.shadowColor ?? NO_COLOR;
+    setUniform4f(gl, p, "u_shadowColor", shadowColor[0], shadowColor[1], shadowColor[2], shadowColor[3]);
+    const shadowOffset = chrome?.shadowOffset ?? ORIGIN;
+    setUniform2f(gl, p, "u_shadowOffset", shadowOffset[0], shadowOffset[1]);
+    setUniform1f(gl, p, "u_shadowBlur", chrome?.shadowBlur ?? 0);
   }
-  const glowColor = chrome?.glowColor ?? [0, 0, 0, 0];
-  gl.uniform4f(r.glassUniforms.glowColor, glowColor[0], glowColor[1], glowColor[2], glowColor[3]);
-  const glowAnchor = chrome?.glowAnchor ?? [0.5, 0.5];
-  gl.uniform2f(r.glassUniforms.glowAnchor, glowAnchor[0], glowAnchor[1]);
-  const glowRadii = chrome?.glowRadii ?? [1, 1];
-  gl.uniform2f(r.glassUniforms.glowRadii, glowRadii[0], glowRadii[1]);
-  gl.uniform1f(r.glassUniforms.glowRotation, chrome?.glowRotation ?? 0);
-  gl.uniform1f(r.glassUniforms.saturation, chrome?.saturation ?? 1);
-  gl.uniform1f(r.glassUniforms.innerBrightness, chrome?.innerBrightness ?? 0);
-  const innerLight = chrome?.innerLight ?? [0, 0, 0, 0];
-  gl.uniform4f(r.glassUniforms.innerLight, innerLight[0], innerLight[1], innerLight[2], innerLight[3]);
-  const innerLightPos = chrome?.innerLightPos ?? [0, 0];
-  gl.uniform2f(r.glassUniforms.innerLightPos, innerLightPos[0], innerLightPos[1]);
-  gl.uniform1f(r.glassUniforms.innerLightRadius, chrome?.innerLightRadius ?? 110);
-  const shadowColor = chrome?.shadowColor ?? [0, 0, 0, 0];
-  gl.uniform4f(r.glassUniforms.shadowColor, shadowColor[0], shadowColor[1], shadowColor[2], shadowColor[3]);
-  const shadowOffset = chrome?.shadowOffset ?? [0, 0];
-  gl.uniform2f(r.glassUniforms.shadowOffset, shadowOffset[0], shadowOffset[1]);
-  gl.uniform1f(r.glassUniforms.shadowBlur, chrome?.shadowBlur ?? 0);
 
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   addGlassStageTime("glass", glassNow() - startedAt);

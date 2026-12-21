@@ -2,6 +2,7 @@ import { it } from "vitest";
 
 import { createGlassCompositor } from "../render/compositor";
 import type { WebglGlassDrawInput } from "../render/webgl/renderer";
+import { GLASS_PROGRAM_KINDS } from "../render/webgl/shaders";
 import { makeMergedInput, makeRectInput, makeScene } from "./fixtures";
 
 /**
@@ -82,6 +83,10 @@ async function runScenario(
 ): Promise<{ submit: number; total: number }> {
   const compositor = createGlassCompositor({
     canvas: kind === "offscreen" ? new OffscreenCanvas(1, 1) : document.createElement("canvas"),
+    // Frames are timed from the first one on: have the merged program built
+    // too (by default it is built when a merged shape first needs it, and
+    // frames before that draw nothing).
+    glassPrograms: GLASS_PROGRAM_KINDS,
   });
   if (!compositor) throw new Error("compositor unavailable");
   await compositor.whenReady();

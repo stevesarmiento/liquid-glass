@@ -456,7 +456,7 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
     let activeRenderer = resolveRenderer(state);
     let webglRenderer: WebglGlassRenderer | null = null;
     if (activeRenderer === "webgl") {
-      webglRenderer = ensureWebglRenderer();
+      webglRenderer = ensureWebglRenderer("rect");
       if (!webglRenderer) activeRenderer = "canvas";
     }
 
@@ -498,7 +498,7 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
         ].join("|");
         // Shader programs still building: leave the canvas as it is rather
         // than stall here waiting for them; `onReady` applies again.
-        if (webglRenderer.isReady() && drawKey !== lastWebglDrawKey) {
+        if (webglRenderer.prepare("rect") && drawKey !== lastWebglDrawKey) {
           webglRenderer.render({
             scene: image,
             sceneKey,
@@ -735,7 +735,7 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
     let activeRenderer: "webgl" | "canvas" = requestedRenderer;
     let webglRenderer: WebglGlassRenderer | null = null;
     if (activeRenderer === "webgl") {
-      webglRenderer = ensureWebglRenderer();
+      webglRenderer = ensureWebglRenderer("map");
       if (!webglRenderer) activeRenderer = "canvas";
     }
 
@@ -768,8 +768,9 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
       domWrites += Number(setStyle(webglState.canvas, "display", "block"));
       domWrites += Number(hideCanvasRenderer());
       if (image && lastMergedMap) {
-        // As above: no draw until the shader programs are built.
-        if (webglRenderer.isReady() && `mw|${mergedDrawKey}` !== lastWebglDrawKey) {
+        // As above: no draw until the shader programs are built (the merged
+        // mask has its own program).
+        if (webglRenderer.prepare("map") && `mw|${mergedDrawKey}` !== lastWebglDrawKey) {
           webglRenderer.render({
             scene: image,
             sceneKey: [
@@ -929,14 +930,17 @@ export function createLiquidGlassController(options: LiquidGlassControllerOption
   /**
    * Lazily create the WebGL overlay canvas + renderer. Returns null when
    * WebGL2 is unavailable or the context is currently lost, so apply() falls
-   * back to the CPU canvas renderer.
+   * back to the CPU canvas renderer. `maskMode` is the mode of the draw the
+   * caller is about to make: a renderer created here builds that mode's
+   * shader program first (the other is built if a draw ever needs it).
    */
-  function ensureWebglRenderer(): WebglGlassRenderer | null {
+  function ensureWebglRenderer(maskMode: "rect" | "map"): WebglGlassRenderer | null {
     if (destroyed) return null;
     if (!webglState) {
       const canvas = document.createElement("canvas");
       styleOverlayCanvas(canvas);
       const renderer = createWebglGlassRenderer(canvas, {
+        maskMode,
         onContextLost: () => {
           lastWebglDrawKey = "";
           scheduleApply();

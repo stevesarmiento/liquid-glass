@@ -32,7 +32,8 @@ export function formatPerfOverlay(
         ? `gpu      ${msPerSecond(next.gpu.ms, previous.gpu.ms)} ms/s  (${((next.gpu.ms - previous.gpu.ms) / gpuSamples).toFixed(3)} ms/flush)`
         : "gpu      —";
 
-  // Totals, not rates: shader programs are built once per GL context.
+  // Totals, not rates: shader programs are built once per GL context (the
+  // merged glass program as a build of its own, when a shape first needs it).
   const { programs } = next;
   const programsLine =
     programs.builds === 0

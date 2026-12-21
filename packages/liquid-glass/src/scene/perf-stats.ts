@@ -72,7 +72,8 @@ export function addGlassStageTime(stage: GlassStage, ms: number): void {
 }
 
 /**
- * One set of shader programs built: whether the browser could report
+ * One set of shader programs built (a context's first ones, or a glass
+ * program built later, by itself): whether the browser could report
  * completion without waiting, the main-thread time the build took, and the
  * time from its start until the programs were usable.
  */
@@ -177,7 +178,10 @@ export interface GlassPerfSnapshot {
   gpu: { ms: number; samples: number; supported: boolean | null };
   webglContexts: { created: number; destroyed: number; active: number; lost: number };
   /**
-   * Shader program builds (one per GL context, and one per context restore).
+   * Shader program builds: one per GL context for the programs it starts
+   * with, one more for a glass program built when a shape first needs it
+   * (the merged one, on the shared context), and the same again after a
+   * context restore.
    * `blockedMs` is the main-thread time they took in total; `readyMs` the
    * time from each build's start until its programs were usable, in total.
    * `parallel` says whether the last one could wait without blocking

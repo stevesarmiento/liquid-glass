@@ -5,10 +5,9 @@ import { clampLensScales } from "../../engine/map-slope";
 import { MERGED_ALPHA_DISTANCE_RANGE } from "../../engine/merged";
 import { generateDisplacementMap } from "../../engine/ts-engine";
 import type { DisplacementMap } from "../../engine/types";
-import { createWebglGlassRenderer, type WebglGlassDrawInput } from "./renderer";
-import { BLUR_FRAGMENT_SHADER_SOURCE, planBlur } from "./blur";
-import { GLASS_FRAGMENT_SHADER_SOURCE, GLASS_VERTEX_SHADER_SOURCE } from "./shaders";
-import { createStubGl as createSharedStubGl } from "./test-stub-gl";
+import { beginResources, createWebglGlassRenderer, deleteResources, type WebglGlassDrawInput } from "./renderer";
+import { planBlur } from "./blur";
+import { createStubGl as createSharedStubGl, lastUniform } from "./test-stub-gl";
 
 /**
  * Minimal hand-rolled WebGL2 stub: records call names so tests can assert the
@@ -148,61 +147,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("shader sources", () => {
-  it("declares the expected uniforms in the glass fragment shader", () => {
-    for (const uniform of [
-      "u_scene",
-      "u_map",
-      "u_sceneSize",
-      "u_sceneUv",
-      "u_viewportOrigin",
-      "u_viewportSize",
-      "u_lensOrigin",
-      "u_lensSize",
-      "u_radius",
-      "u_ratio",
-      "u_chromaScale",
-      "u_maskMode",
-      "u_alphaDistRange",
-      "u_tintColor",
-      "u_borderColor",
-      "u_borderWidth",
-      "u_highlightColor",
-      "u_highlightStrength",
-      "u_lightDir",
-      "u_highlightSpread",
-      "u_highlightCore",
-      "u_highlightAniso",
-      "u_glassLensCount",
-      "u_glassLensRect",
-      "u_glowColor",
-      "u_glowAnchor",
-      "u_glowRadii",
-      "u_glowRotation",
-      "u_saturation",
-      "u_shadowColor",
-      "u_shadowOffset",
-      "u_shadowBlur",
-    ]) {
-      expect(GLASS_FRAGMENT_SHADER_SOURCE).toContain(`uniform`);
-      expect(GLASS_FRAGMENT_SHADER_SOURCE).toContain(uniform);
-    }
-    expect(GLASS_FRAGMENT_SHADER_SOURCE).toContain("roundedRectSdf");
-    // Specular math matches render-utils specularAlpha.
-    expect(GLASS_FRAGMENT_SHADER_SOURCE).toContain("min(0.52, spec * 0.52)");
-    // Per-channel chroma sampling of the blurred scene.
-    expect(GLASS_FRAGMENT_SHADER_SOURCE).toContain("u_chromaScale.r");
-    expect(GLASS_FRAGMENT_SHADER_SOURCE).toContain("u_chromaScale.g");
-    expect(GLASS_FRAGMENT_SHADER_SOURCE).toContain("u_chromaScale.b");
-  });
-
-  it("targets GLSL ES 3.00 (WebGL2)", () => {
-    expect(GLASS_VERTEX_SHADER_SOURCE.startsWith("#version 300 es")).toBe(true);
-    expect(GLASS_FRAGMENT_SHADER_SOURCE.startsWith("#version 300 es")).toBe(true);
-    expect(BLUR_FRAGMENT_SHADER_SOURCE.startsWith("#version 300 es")).toBe(true);
-  });
-});
-
 describe("createWebglGlassRenderer", () => {
   it("returns null when getContext returns null (jsdom default)", () => {
     const canvas = document.createElement("canvas");
@@ -277,10 +221,11 @@ describe("createWebglGlassRenderer", () => {
     renderer?.destroy();
   });
 
-  it("sets u_maskMode to 1 for map coverage and 0 for the rect mask", () => {
-    const { gl, calls } = createStubGl();
-    const canvas = createStubCanvas(gl);
-    const renderer = createWebglGlassRenderer(canvas);
+  it("draws a map-mask input with the merged program and a rect one with the rect program", () => {
+    const { gl, drawTargets, drawKinds } = createSharedStubGl();
+    const renderer = createWebglGlassRenderer(createStubCanvas(gl));
+    /** The kind of the program the last draw to the canvas used. */
+    const lastGlassKind = () => drawKinds[drawTargets.lastIndexOf(null)];
 
     // Non-square merged map: upload path uses map.width/height directly.
     const map: DisplacementMap = {
@@ -289,10 +234,13 @@ describe("createWebglGlassRenderer", () => {
       rgba: new Uint8ClampedArray(8 * 4 * 4).fill(128),
     };
     renderer?.render(makeDrawInput({ map, maskMode: "map" }));
-    expect(calls).toContain("uniform1i:u_maskMode=1");
+    expect(lastGlassKind()).toBe("merged");
 
     renderer?.render(makeDrawInput());
-    expect(calls).toContain("uniform1i:u_maskMode=0");
+    expect(lastGlassKind()).toBe("rect");
+
+    renderer?.render(makeDrawInput({ maskMode: "rect" }));
+    expect(lastGlassKind()).toBe("rect");
     renderer?.destroy();
   });
 
@@ -331,7 +279,6 @@ describe("createWebglGlassRenderer", () => {
       }),
     );
 
-    expect(calls).toContain("uniform1i:u_maskMode=1");
     expect(calls).toContain("uniform1f:u_alphaDistRange=24");
     expect(calls).toContain("uniform4f:u_tintColor=0.1,0.2,0.3,0.4");
     expect(calls).toContain("uniform4f:u_borderColor=0.5,0.6,0.7,0.8");
@@ -359,20 +306,69 @@ describe("createWebglGlassRenderer", () => {
     renderer?.destroy();
   });
 
-  it("defaults chrome uniforms to inert no-ops in rect mode", () => {
+  it("a rect draw sets none of the chrome uniforms: its program has none", () => {
+    const { gl, uniformCalls } = createSharedStubGl();
+    const renderer = createWebglGlassRenderer(createStubCanvas(gl));
+
+    // Chrome given with a rect mask is ignored, as it always was.
+    renderer?.render(
+      makeDrawInput({
+        chrome: {
+          tint: [0.1, 0.2, 0.3, 0.4],
+          border: [0.5, 0.6, 0.7, 0.8],
+          borderWidth: 2,
+          highlight: [1, 1, 1],
+          highlightStrength: 0.5,
+          lightDir: [0, -1],
+        },
+      }),
+    );
+
+    const glass = uniformCalls.filter((call) => call.program?.kind === "rect").map((call) => call.name);
+    expect(glass.sort()).toEqual(
+      [
+        "u_scene",
+        "u_map",
+        "u_sceneSize",
+        "u_sceneUv",
+        "u_viewportOrigin",
+        "u_viewportSize",
+        "u_outputRect",
+        "u_lensOrigin",
+        "u_lensSize",
+        "u_ratio",
+        "u_chromaScale",
+        "u_radius",
+      ].sort(),
+    );
+    renderer?.destroy();
+  });
+
+  it("a merged draw sets no rect radius: its program has none", () => {
+    const { gl, uniformCalls } = createSharedStubGl();
+    const renderer = createWebglGlassRenderer(createStubCanvas(gl));
+    renderer?.render(makeDrawInput({ maskMode: "map" }));
+    const glass = uniformCalls.filter((call) => call.program?.kind === "merged").map((call) => call.name);
+    expect(glass).not.toContain("u_radius");
+    expect(glass).toHaveLength(38);
+    expect(new Set(glass).size).toBe(38);
+    renderer?.destroy();
+  });
+
+  it("defaults the chrome uniforms of a merged draw without chrome to inert no-ops", () => {
     const { gl, calls } = createStubGl();
     const canvas = createStubCanvas(gl);
     const renderer = createWebglGlassRenderer(canvas);
 
-    renderer?.render(makeDrawInput());
+    renderer?.render(makeDrawInput({ maskMode: "map" }));
 
-    expect(calls).toContain("uniform1i:u_maskMode=0");
     // Zero alphas / zero strength / saturation 1 make the chrome a no-op in
-    // the shader (the rect-mask output stays bit-identical to pre-chrome).
+    // the shader.
     expect(calls).toContain(`uniform1f:u_alphaDistRange=${MERGED_ALPHA_DISTANCE_RANGE}`);
     expect(calls).toContain("uniform4f:u_tintColor=0,0,0,0");
     expect(calls).toContain("uniform4f:u_borderColor=0,0,0,0");
     expect(calls).toContain("uniform1f:u_borderWidth=0");
+    expect(calls).toContain("uniform3f:u_highlightColor=1,1,1");
     expect(calls).toContain("uniform1f:u_highlightStrength=0");
     expect(calls).toContain("uniform2f:u_lightDir=0,-1");
     expect(calls).toContain("uniform1f:u_highlightSpread=0");
@@ -380,12 +376,16 @@ describe("createWebglGlassRenderer", () => {
     expect(calls).toContain("uniform2f:u_highlightAniso=1,1");
     // Interior glow stays inert: no lens rects, transparent glow color.
     expect(calls).toContain("uniform1i:u_glassLensCount=0");
-    expect(calls).toContain("uniform4f:u_glassLensRect[0]=0,0,0,0");
+    for (let i = 0; i < 4; i += 1) expect(calls).toContain(`uniform4f:u_glassLensRect[${i}]=0,0,0,0`);
     expect(calls).toContain("uniform4f:u_glowColor=0,0,0,0");
     expect(calls).toContain("uniform2f:u_glowAnchor=0.5,0.5");
     expect(calls).toContain("uniform2f:u_glowRadii=1,1");
     expect(calls).toContain("uniform1f:u_glowRotation=0");
     expect(calls).toContain("uniform1f:u_saturation=1");
+    expect(calls).toContain("uniform1f:u_innerBrightness=0");
+    expect(calls).toContain("uniform4f:u_innerLight=0,0,0,0");
+    expect(calls).toContain("uniform2f:u_innerLightPos=0,0");
+    expect(calls).toContain("uniform1f:u_innerLightRadius=110");
     expect(calls).toContain("uniform4f:u_shadowColor=0,0,0,0");
     expect(calls).toContain("uniform2f:u_shadowOffset=0,0");
     expect(calls).toContain("uniform1f:u_shadowBlur=0");
@@ -414,12 +414,6 @@ describe("createWebglGlassRenderer", () => {
       ].join(",")}`,
     );
     renderer.destroy();
-  });
-
-  it("every scene read in the glass shader goes through that mapping", () => {
-    const reads = GLASS_FRAGMENT_SHADER_SOURCE.match(/texture\(u_scene,[^;]*;/g) ?? [];
-    expect(reads.length).toBe(3);
-    for (const read of reads) expect(read).toContain("* u_sceneUv.xy + u_sceneUv.zw");
   });
 
   it("caches the blurred scene by sceneKey and re-blurs when it changes", () => {
@@ -750,5 +744,537 @@ describe("building the shader programs in the background", () => {
     (gl as unknown as { createBuffer: () => unknown }).createBuffer = () => null;
     expect(createWebglGlassRenderer(createStubCanvas(gl))).toBeNull();
     expect(calls.filter((name) => name === "deleteProgram").length).toBe(3);
+  });
+});
+
+describe("one glass program per mask mode", () => {
+  /** Kinds of the programs created so far, in order. */
+  const kinds = (programs: Array<{ kind: string }>) => programs.map((program) => program.kind);
+
+  function setup(parallelCompile: boolean, options: Parameters<typeof createWebglGlassRenderer>[1] = {}) {
+    vi.useFakeTimers();
+    const stub = createSharedStubGl({ parallelCompile });
+    const canvas = createStubCanvas(stub.gl);
+    const onReady = vi.fn();
+    const onContextLost = vi.fn();
+    const onContextRestored = vi.fn();
+    const renderer = createWebglGlassRenderer(canvas, { onReady, onContextLost, onContextRestored, ...options })!;
+    /** Kinds of the programs the canvas was drawn to with, in order. */
+    const glassDraws = () => stub.drawKinds.filter((_kind, index) => stub.drawTargets[index] === null);
+    return { ...stub, canvas, renderer, onReady, onContextLost, onContextRestored, glassDraws };
+  }
+
+  describe("what is built with the renderer", () => {
+    it("builds the rect program by default, and not the merged one", () => {
+      const { renderer, programs } = setup(false);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect"]);
+      renderer.destroy();
+    });
+
+    it("builds the merged program instead when told to expect map masks", () => {
+      const { renderer, programs } = setup(false, { maskMode: "map" });
+      expect(kinds(programs)).toEqual(["downsample", "blur", "merged"]);
+      renderer.destroy();
+    });
+
+    it("an explicit rect mask mode is the default", () => {
+      const { renderer, programs } = setup(false, { maskMode: "rect" });
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect"]);
+      renderer.destroy();
+    });
+
+    it("issues that first program together with the blur programs, to build side by side", () => {
+      const { renderer, programs, compile } = setup(true, { maskMode: "map" });
+      expect(kinds(programs)).toEqual(["downsample", "blur", "merged"]);
+      // One vertex shader shared by the three.
+      expect(compile.shaderTypes).toHaveLength(4);
+      expect(compile.statusQueries).toBe(0);
+      renderer.destroy();
+    });
+
+    it("builds the same first program again after a restored context", () => {
+      const { renderer, programs, canvas } = setup(false, { maskMode: "map" });
+      canvas.dispatchEvent(new Event("webglcontextlost"));
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(kinds(programs)).toEqual(["downsample", "blur", "merged", "downsample", "blur", "merged"]);
+      renderer.destroy();
+    });
+  });
+
+  describe("a glass program wanted while the first ones are still building", () => {
+    const begin = (kinds?: Parameters<typeof beginResources>[1]) => {
+      const stub = createSharedStubGl({ parallelCompile: true });
+      const build = beginResources(stub.gl as unknown as WebGL2RenderingContext, kinds);
+      return { ...stub, build, gl: stub.gl as unknown as WebGL2RenderingContext };
+    };
+
+    it("is started at once, alongside them, without waiting for anything", () => {
+      const { build, programs, compile } = begin();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect"]);
+      build.wantGlassProgram("merged");
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      expect(compile.statusQueries).toBe(0);
+      expect(build.isComplete()).toBe(false);
+      build.cancel();
+    });
+
+    it("is started once however often it is wanted", () => {
+      const { build, programs } = begin();
+      for (let i = 0; i < 5; i += 1) build.wantGlassProgram("merged");
+      expect(programs).toHaveLength(4);
+      build.cancel();
+    });
+
+    it("is not started again when the build already has it", () => {
+      const first = begin();
+      first.build.wantGlassProgram("rect");
+      expect(first.programs).toHaveLength(3);
+      first.build.cancel();
+
+      const both = begin(["rect", "merged"]);
+      both.build.wantGlassProgram("merged");
+      both.build.wantGlassProgram("rect");
+      expect(both.programs).toHaveLength(4);
+      both.build.cancel();
+    });
+
+    it("comes with the resources: built if it is done by then, still building if not", () => {
+      const done = begin();
+      done.build.wantGlassProgram("merged");
+      done.compile.complete = true;
+      const resources = done.build.finish();
+      expect(Object.keys(resources.glass.ready)).toEqual(["rect"]);
+      expect(Object.keys(resources.glass.building)).toEqual(["merged"]);
+      // No second build when a draw then asks for it.
+      expect(done.programs).toHaveLength(4);
+      deleteResources(done.gl, resources);
+      expect(done.programs.every((program) => program.deleted)).toBe(true);
+    });
+
+    it("does not hold up the first programs: they are complete without it", () => {
+      const { build, compile } = begin();
+      build.wantGlassProgram("merged");
+      compile.complete = true;
+      expect(build.isComplete()).toBe(true);
+      build.cancel();
+    });
+
+    it("is released when the build is cancelled, and wanting one afterwards starts nothing", () => {
+      const { build, programs } = begin();
+      build.wantGlassProgram("merged");
+      build.cancel();
+      expect(programs.every((program) => program.deleted)).toBe(true);
+      build.wantGlassProgram("merged");
+      expect(programs).toHaveLength(4);
+    });
+
+    it("is released when the first programs turn out not to build", () => {
+      const { build, programs, compile } = begin();
+      build.wantGlassProgram("merged");
+      compile.linkOk = false;
+      compile.complete = true;
+      expect(() => build.finish()).toThrow();
+      expect(programs.every((program) => program.deleted)).toBe(true);
+    });
+
+    it("starts nothing once the resources have been handed over", () => {
+      const { build, programs, compile, gl } = begin();
+      compile.complete = true;
+      const resources = build.finish();
+      build.wantGlassProgram("merged");
+      expect(programs).toHaveLength(3);
+      deleteResources(gl, resources);
+    });
+
+    it("never throws, even when the program cannot be started", () => {
+      const { build, gl } = begin();
+      (gl as unknown as { createProgram: () => null }).createProgram = () => null;
+      expect(() => build.wantGlassProgram("merged")).not.toThrow();
+      build.cancel();
+    });
+
+    it("prepare() for the other mode while the renderer builds starts that mode's program too", () => {
+      const { renderer, programs, compile, onReady, glassDraws } = setup(true);
+      expect(renderer.prepare("map")).toBe(false);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      expect(renderer.prepare("map")).toBe(false);
+      expect(renderer.prepare("rect")).toBe(false);
+      expect(programs).toHaveLength(4);
+      expect(compile.statusQueries).toBe(0);
+
+      compile.complete = true;
+      vi.advanceTimersByTime(4);
+      expect(onReady).toHaveBeenCalledTimes(1);
+      // Both are there on the first ask.
+      expect(renderer.prepare("map")).toBe(true);
+      expect(renderer.prepare("rect")).toBe(true);
+      expect(programs).toHaveLength(4);
+      renderer.render(makeDrawInput({ maskMode: "map" }));
+      expect(glassDraws()).toEqual(["merged"]);
+      renderer.destroy();
+      expect(programs.every((program) => program.deleted)).toBe(true);
+    });
+  });
+
+  describe("the other program, where the browser cannot build in the background", () => {
+    it("is built by the first render that needs it, and drawn with", () => {
+      const { renderer, programs, glassDraws } = setup(false);
+      renderer.render(makeDrawInput());
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect"]);
+      renderer.render(makeDrawInput({ maskMode: "map" }));
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      expect(glassDraws()).toEqual(["rect", "merged"]);
+      renderer.destroy();
+    });
+
+    it("is built once, however often the two mask modes alternate", () => {
+      const { renderer, programs, glassDraws } = setup(false);
+      for (let i = 0; i < 3; i += 1) {
+        renderer.render(makeDrawInput({ maskMode: "map" }));
+        renderer.render(makeDrawInput());
+      }
+      expect(programs).toHaveLength(4);
+      expect(glassDraws()).toEqual(["merged", "rect", "merged", "rect", "merged", "rect"]);
+      renderer.destroy();
+    });
+
+    it("prepare() builds it on the spot and says yes", () => {
+      const { renderer, programs, onReady } = setup(false);
+      expect(renderer.prepare("map")).toBe(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      // Nothing was waited for in the background, so there is nothing to announce.
+      vi.advanceTimersByTime(1000);
+      expect(onReady).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      renderer.destroy();
+    });
+
+    it("is released with the renderer", () => {
+      const { renderer, programs } = setup(false);
+      renderer.render(makeDrawInput({ maskMode: "map" }));
+      renderer.destroy();
+      expect(programs.every((program) => program.deleted)).toBe(true);
+    });
+  });
+
+  describe("prepare()", () => {
+    /** A renderer whose first programs are built, in a browser that builds in the background. */
+    function ready(options: Parameters<typeof createWebglGlassRenderer>[1] = {}) {
+      const context = setup(true, options);
+      context.compile.complete = true;
+      vi.advanceTimersByTime(0);
+      expect(context.renderer.isReady()).toBe(true);
+      context.onReady.mockClear();
+      context.compile.complete = false;
+      context.compile.statusQueries = 0;
+      return context;
+    }
+
+    it("says yes for the program the renderer was built with, and builds nothing", () => {
+      const { renderer, programs } = ready();
+      expect(renderer.prepare("rect")).toBe(true);
+      expect(renderer.prepare()).toBe(true);
+      expect(programs).toHaveLength(3);
+      expect(vi.getTimerCount()).toBe(0);
+      renderer.destroy();
+    });
+
+    it("says no for the other program, and starts building it without waiting", () => {
+      const { renderer, programs, compile } = ready();
+      expect(renderer.prepare("map")).toBe(false);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      expect(compile.statusQueries).toBe(0);
+      renderer.destroy();
+    });
+
+    it("starts one build however often it is asked", () => {
+      const { renderer, programs, compile } = ready();
+      for (let i = 0; i < 6; i += 1) expect(renderer.prepare("map")).toBe(false);
+      vi.advanceTimersByTime(500);
+      expect(renderer.prepare("map")).toBe(false);
+      expect(programs).toHaveLength(4);
+      expect(compile.statusQueries).toBe(0);
+      // One poll, not one per call.
+      expect(vi.getTimerCount()).toBe(1);
+      renderer.destroy();
+    });
+
+    it("calls onReady once when that program is done, and then says yes", () => {
+      const { renderer, compile, onReady, glassDraws } = ready();
+      expect(renderer.prepare("map")).toBe(false);
+      vi.advanceTimersByTime(40);
+      expect(onReady).not.toHaveBeenCalled();
+      compile.complete = true;
+      vi.advanceTimersByTime(4);
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(renderer.prepare("map")).toBe(true);
+      // Reading the status of a finished program does not wait.
+      expect(compile.statusQueries).toBe(1);
+      renderer.render(makeDrawInput({ maskMode: "map" }));
+      expect(glassDraws()).toEqual(["merged"]);
+      vi.advanceTimersByTime(1000);
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      renderer.destroy();
+    });
+
+    it("leaves the program already built usable meanwhile", () => {
+      const { renderer, glassDraws, compile } = ready();
+      expect(renderer.prepare("map")).toBe(false);
+      expect(renderer.prepare("rect")).toBe(true);
+      renderer.render(makeDrawInput());
+      expect(glassDraws()).toEqual(["rect"]);
+      // Drawing with the ready program waited for nothing.
+      expect(compile.statusQueries).toBe(0);
+      renderer.destroy();
+    });
+
+    it("says no while the renderer itself is still building, and starts nothing for the mode it was created for", () => {
+      const { renderer, programs, onReady, compile } = setup(true);
+      expect(renderer.prepare("rect")).toBe(false);
+      expect(renderer.prepare()).toBe(false);
+      expect(programs).toHaveLength(3);
+      expect(compile.statusQueries).toBe(0);
+      expect(onReady).not.toHaveBeenCalled();
+      // No poll of its own either: the renderer's is already running.
+      expect(vi.getTimerCount()).toBe(1);
+      renderer.destroy();
+    });
+
+    it("says no after destroy and while the context is lost", () => {
+      const { renderer, canvas, programs } = ready();
+      canvas.dispatchEvent(new Event("webglcontextlost"));
+      expect(renderer.prepare("rect")).toBe(false);
+      expect(renderer.prepare("map")).toBe(false);
+      renderer.destroy();
+      expect(renderer.prepare("rect")).toBe(false);
+      expect(programs).toHaveLength(3);
+    });
+
+    it("says no once a render() has found the context lost, before the browser reports it", () => {
+      const { renderer, programs, setContextLost, glassDraws } = ready();
+      setContextLost(true);
+      renderer.render(makeDrawInput());
+      expect(glassDraws()).toEqual([]);
+      // The programs are still there, but nothing can be drawn with them.
+      expect(renderer.prepare("rect")).toBe(false);
+      expect(renderer.prepare("map")).toBe(false);
+      expect(programs).toHaveLength(3);
+      expect(vi.getTimerCount()).toBe(0);
+      renderer.destroy();
+    });
+
+    it("a render() while the program is still building waits for it and draws", () => {
+      const { renderer, compile, glassDraws, onReady } = ready();
+      expect(renderer.prepare("map")).toBe(false);
+      renderer.render(makeDrawInput({ maskMode: "map" }));
+      expect(glassDraws()).toEqual(["merged"]);
+      // It had to ask for the real status of that one program.
+      expect(compile.statusQueries).toBe(1);
+      expect(renderer.prepare("map")).toBe(true);
+      // The poll finds nothing left to wait for and reports once.
+      vi.advanceTimersByTime(1000);
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+      renderer.destroy();
+    });
+
+    it("a program that does not build is reported as a loss, so the owner falls back", () => {
+      const { renderer, compile, onContextLost, onReady, glassDraws } = ready();
+      expect(renderer.prepare("map")).toBe(false);
+      compile.complete = true;
+      compile.linkOk = false;
+      vi.advanceTimersByTime(4);
+      // The owner is told the wait is over; asking again finds the failure.
+      expect(onReady).toHaveBeenCalledTimes(1);
+      expect(onContextLost).not.toHaveBeenCalled();
+      expect(renderer.prepare("map")).toBe(false);
+      expect(onContextLost).toHaveBeenCalledTimes(1);
+      expect(renderer.isContextLost()).toBe(true);
+      renderer.render(makeDrawInput());
+      expect(glassDraws()).toEqual([]);
+      // Reported once.
+      expect(renderer.prepare("map")).toBe(false);
+      expect(onContextLost).toHaveBeenCalledTimes(1);
+      renderer.destroy();
+    });
+
+    it("a failure found by a waiting render() is reported the same way", () => {
+      const { renderer, compile, onContextLost, glassDraws } = ready();
+      compile.linkOk = false;
+      renderer.render(makeDrawInput({ maskMode: "map" }));
+      expect(glassDraws()).toEqual([]);
+      expect(onContextLost).toHaveBeenCalledTimes(1);
+      expect(renderer.isContextLost()).toBe(true);
+      renderer.destroy();
+    });
+
+    it("a context lost while the program builds stops the poll; a restore builds the first program only", () => {
+      const { renderer, canvas, compile, onReady, programs } = ready();
+      expect(renderer.prepare("map")).toBe(false);
+      canvas.dispatchEvent(new Event("webglcontextlost"));
+      expect(vi.getTimerCount()).toBe(0);
+      compile.complete = true;
+      vi.advanceTimersByTime(1000);
+      expect(onReady).not.toHaveBeenCalled();
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      vi.advanceTimersByTime(0);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "downsample", "blur", "rect"]);
+      // The merged program has to be asked for again.
+      compile.complete = false;
+      expect(renderer.prepare("map")).toBe(false);
+      expect(programs).toHaveLength(8);
+      renderer.destroy();
+    });
+
+    it("destroy() while the program builds releases it and stops the poll", () => {
+      const { renderer, programs, compile, onReady } = ready();
+      expect(renderer.prepare("map")).toBe(false);
+      renderer.destroy();
+      expect(programs.every((program) => program.deleted)).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      compile.complete = true;
+      vi.advanceTimersByTime(1000);
+      expect(onReady).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe("uniforms are only sent when they change", () => {
+  function setup() {
+    const stub = createSharedStubGl();
+    const canvas = createStubCanvas(stub.gl);
+    const renderer = createWebglGlassRenderer(canvas)!;
+    /** Names of the glass-pass uniforms sent since the last call. */
+    const sent = () => {
+      const names = stub.uniformCalls
+        .filter((call) => call.program?.kind === "rect" || call.program?.kind === "merged")
+        .map((call) => call.name);
+      stub.uniformCalls.length = 0;
+      return names.sort();
+    };
+    return { ...stub, canvas, renderer, sent };
+  }
+
+  it("the first draw sends every uniform of its program", () => {
+    const { renderer, sent } = setup();
+    renderer.render(makeDrawInput());
+    expect(sent()).toHaveLength(12);
+    renderer.destroy();
+  });
+
+  it("an identical second draw sends none, and still draws", () => {
+    const { renderer, sent, drawKinds } = setup();
+    const input = makeDrawInput();
+    renderer.render(input);
+    sent();
+    const drawsBefore = drawKinds.length;
+    renderer.render(input);
+    expect(sent()).toEqual([]);
+    expect(drawKinds.length).toBe(drawsBefore + 1);
+    expect(drawKinds[drawKinds.length - 1]).toBe("rect");
+    renderer.destroy();
+  });
+
+  it("a lens that only moved sends its origin and nothing else", () => {
+    const { renderer, sent } = setup();
+    const input = makeDrawInput();
+    renderer.render(input);
+    sent();
+    renderer.render({ ...input, geometry: { ...input.geometry, left: input.geometry.left + 3 } });
+    expect(sent()).toEqual(["u_lensOrigin"]);
+    renderer.destroy();
+  });
+
+  it("a changed radius or chroma sends just what depends on it", () => {
+    const { renderer, sent } = setup();
+    const lens = normalizeLensParams({ width: 32, height: 20, radius: 8, mapSize: 16, chroma: 0.35 });
+    const map = generateDisplacementMap(lens);
+    const input = makeDrawInput({ lens, map, mapLens: lens });
+    renderer.render(input);
+    sent();
+    renderer.render({ ...input, geometry: { ...input.geometry, radius: 4 } });
+    expect(sent()).toEqual(["u_radius"]);
+    renderer.render({ ...input, geometry: { ...input.geometry, radius: 4 }, lens: { ...lens, chroma: 0.5 } });
+    // (The no-fold clamp takes chroma into account, so the axis ratio may move with it.)
+    const afterChroma = sent();
+    expect(afterChroma).toContain("u_chromaScale");
+    expect(afterChroma.filter((name) => name !== "u_chromaScale" && name !== "u_ratio")).toEqual([]);
+    renderer.destroy();
+  });
+
+  it("chroma 0 gives the shader three equal scales, which is what makes it read the scene once", () => {
+    const { renderer, uniformCalls } = setup();
+    const lens = normalizeLensParams({ width: 32, height: 20, radius: 8, mapSize: 16, chroma: 0 });
+    renderer.render(makeDrawInput({ lens, map: generateDisplacementMap(lens) }));
+    const [r, g, b] = lastUniform(uniformCalls, "u_chromaScale") as number[];
+    expect(r).toBeGreaterThan(0);
+    expect(g).toBe(r);
+    expect(b).toBe(r);
+    renderer.destroy();
+  });
+
+  it("any chroma gives it three different scales", () => {
+    const { renderer, uniformCalls } = setup();
+    const lens = normalizeLensParams({ width: 32, height: 20, radius: 8, mapSize: 16, chroma: 0.01 });
+    renderer.render(makeDrawInput({ lens, map: generateDisplacementMap(lens) }));
+    const [r, g, b] = lastUniform(uniformCalls, "u_chromaScale") as number[];
+    expect(r).toBeGreaterThan(g);
+    expect(g).toBeGreaterThan(b);
+    renderer.destroy();
+  });
+
+  it("each program remembers its own values across draws with the other", () => {
+    const { renderer, sent } = setup();
+    const rect = makeDrawInput();
+    const merged = makeDrawInput({ maskMode: "map" });
+    renderer.render(rect);
+    renderer.render(merged);
+    expect(sent()).toHaveLength(12 + 38);
+    renderer.render(rect);
+    renderer.render(merged);
+    renderer.render(rect);
+    expect(sent()).toEqual([]);
+    renderer.destroy();
+  });
+
+  it("a merged draw whose chrome changed sends only the changed part", () => {
+    const { renderer, sent } = setup();
+    const chrome = {
+      tint: [0.1, 0.2, 0.3, 0.4] as [number, number, number, number],
+      border: [0.5, 0.6, 0.7, 0.8] as [number, number, number, number],
+      borderWidth: 1.5,
+      highlight: [1, 0.9, 0.8] as [number, number, number],
+      highlightStrength: 0.35,
+      lightDir: [0, -1] as [number, number],
+    };
+    const input = makeDrawInput({ maskMode: "map", chrome });
+    renderer.render(input);
+    sent();
+    renderer.render({ ...input, chrome: { ...chrome, innerBrightness: 0.2, innerLightPos: [12, 9] } });
+    expect(sent()).toEqual(["u_innerBrightness", "u_innerLightPos"]);
+    renderer.destroy();
+  });
+
+  it("sends everything again to the programs of a restored context", () => {
+    const { renderer, canvas, sent } = setup();
+    const input = makeDrawInput();
+    renderer.render(input);
+    sent();
+    canvas.dispatchEvent(new Event("webglcontextlost"));
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    renderer.render(input);
+    expect(sent()).toHaveLength(12);
+    renderer.destroy();
+  });
+
+  it("binds the canvas for every pass of its own (only a caller that knows better may skip it)", () => {
+    const { renderer, calls } = setup();
+    const input = makeDrawInput();
+    renderer.render(input);
+    const before = calls.filter((name) => name === "bindFramebuffer").length;
+    renderer.render(input);
+    expect(calls.filter((name) => name === "bindFramebuffer").length).toBe(before + 1);
+    renderer.destroy();
   });
 });

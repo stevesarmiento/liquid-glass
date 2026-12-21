@@ -7,6 +7,9 @@ export default defineConfig({
   test: {
     include: ["src/**/*.bench.browser.test.ts"],
     globals: true,
+    // One file at a time: files run side by side share the GPU and the
+    // main thread, and every number comes out higher and noisier.
+    fileParallelism: false,
     browser: {
       enabled: true,
       provider: "playwright",

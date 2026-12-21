@@ -44,6 +44,10 @@ async function renderThroughCompositor(input: WebglGlassDrawInput): Promise<Pixe
   expect(instance.update(input)).toBe(true);
   // Draws are batched into a microtask at the end of the task.
   await Promise.resolve();
+  // A compositor starts with the rect program only. The first merged shape
+  // starts the merged program's build and is drawn when that is done;
+  // flush() waits for it. For rect shapes there is nothing left to flush.
+  compositor.flush();
   const pixels = readCanvas(target);
   instance.destroy();
   return pixels;

@@ -15,6 +15,26 @@ export interface StubGlOptions {
 /** `KHR_parallel_shader_compile`'s `COMPLETION_STATUS_KHR`. */
 const COMPLETION_STATUS_KHR = 0x91b1;
 
+/** What a stub program was built to do, told from its fragment shader. */
+export type StubProgramKind = "rect" | "merged" | "downsample" | "blur" | "other";
+
+export interface StubProgram {
+  /** 1 for the first program created, and so on. */
+  id: number;
+  /** Source of the fragment shader attached to it. */
+  fragment: string;
+  kind: StubProgramKind;
+  deleted: boolean;
+}
+
+function kindOfFragment(source: string): StubProgramKind {
+  if (source.includes("#define MERGED 1\n")) return "merged";
+  if (source.includes("#define MERGED 0\n")) return "rect";
+  if (source.includes("#define MAX_DOWNSAMPLE_PAIRS ")) return "downsample";
+  if (source.includes("#define MAX_BLUR_PAIRS ")) return "blur";
+  return "other";
+}
+
 export function createStubGl(options: StubGlOptions = {}) {
   const calls: string[] = [];
   /** Arguments of every `gl.viewport` call, in order. */
@@ -25,16 +45,21 @@ export function createStubGl(options: StubGlOptions = {}) {
   const textures = { created: [] as object[], deleted: [] as object[] };
   /** Textures that were bound after they had been deleted (always a bug). */
   const staleBinds: object[] = [];
-  /** Every uniform upload, in order: the uniform's name and the values given. */
-  const uniformCalls: Array<{ name: string; values: unknown[] }> = [];
+  /** Every program created, in order. */
+  const programs: StubProgram[] = [];
+  let currentProgram: StubProgram | null = null;
+  /** Every uniform upload, in order: the uniform's name, the values given, and the program in use. */
+  const uniformCalls: Array<{ name: string; values: unknown[]; program: StubProgram | null }> = [];
   const uniform =
     (call: string) =>
     (location: { name: string } | null, ...values: unknown[]) => {
       calls.push(call);
-      uniformCalls.push({ name: location?.name ?? "", values });
+      uniformCalls.push({ name: location?.name ?? "", values, program: currentProgram });
     };
   /** The framebuffer each `gl.drawArrays` call drew into, in order (null = the canvas). */
   const drawTargets: Array<object | null> = [];
+  /** The kind of the program each `gl.drawArrays` call drew with, in order. */
+  const drawKinds: Array<StubProgramKind | null> = [];
   let boundFramebuffer: object | null = null;
   /** Timer-query state the test can steer. */
   const timer = {
@@ -103,9 +128,12 @@ export function createStubGl(options: StubGlOptions = {}) {
   Object.assign(gl, {
     createShader: (type: number) => {
       compile.shaderTypes.push(type);
-      return {};
+      return { type, source: "" };
     },
-    shaderSource: record("shaderSource"),
+    shaderSource: (shader: { source: string }, source: string) => {
+      calls.push("shaderSource");
+      shader.source = source;
+    },
     compileShader: record("compileShader"),
     getShaderParameter: () => {
       compile.statusQueries += 1;
@@ -113,8 +141,18 @@ export function createStubGl(options: StubGlOptions = {}) {
     },
     getShaderInfoLog: () => "shader log",
     deleteShader: record("deleteShader"),
-    createProgram: () => ({}),
-    attachShader: record("attachShader"),
+    createProgram: () => {
+      const program: StubProgram = { id: programs.length + 1, fragment: "", kind: "other", deleted: false };
+      programs.push(program);
+      return program;
+    },
+    attachShader: (program: StubProgram, shader: { type: number; source: string }) => {
+      calls.push("attachShader");
+      if (shader.type === gl.FRAGMENT_SHADER) {
+        program.fragment = shader.source;
+        program.kind = kindOfFragment(shader.source);
+      }
+    },
     linkProgram: record("linkProgram"),
     getProgramParameter: (_program: unknown, name: number) => {
       if (name === COMPLETION_STATUS_KHR) {
@@ -126,7 +164,10 @@ export function createStubGl(options: StubGlOptions = {}) {
     },
     getProgramInfoLog: () => "program log",
     flush: record("flush"),
-    deleteProgram: record("deleteProgram"),
+    deleteProgram: (program: StubProgram | null) => {
+      calls.push("deleteProgram");
+      if (program) program.deleted = true;
+    },
     createBuffer: () => ({}),
     bindBuffer: record("bindBuffer"),
     bufferData: record("bufferData"),
@@ -163,7 +204,10 @@ export function createStubGl(options: StubGlOptions = {}) {
     },
     framebufferTexture2D: record("framebufferTexture2D"),
     deleteFramebuffer: record("deleteFramebuffer"),
-    useProgram: record("useProgram"),
+    useProgram: (program: StubProgram | null) => {
+      calls.push("useProgram");
+      currentProgram = program;
+    },
     getUniformLocation: (_program: unknown, name: string) => ({ name }),
     uniform1i: uniform("uniform1i"),
     uniform1f: uniform("uniform1f"),
@@ -179,6 +223,7 @@ export function createStubGl(options: StubGlOptions = {}) {
     drawArrays: () => {
       calls.push("drawArrays");
       drawTargets.push(boundFramebuffer);
+      drawKinds.push(currentProgram?.kind ?? null);
     },
     clearColor: record("clearColor"),
     clear: record("clear"),
@@ -226,6 +271,8 @@ export function createStubGl(options: StubGlOptions = {}) {
     textures,
     staleBinds,
     drawTargets,
+    drawKinds,
+    programs,
     uniformCalls,
     timer,
     compile,

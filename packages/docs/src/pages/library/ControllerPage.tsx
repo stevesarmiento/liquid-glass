@@ -279,12 +279,13 @@ controller.destroy(); // cancels pending frames, disconnects observers`}</CodeBl
       <div>
         <h2>Startup and preloading</h2>
         <p>
-          The WebGL renderer needs three shader programs. Chrome and Safari build them in the
-          background, so mounting the first piece of glass does not stall the page while the
-          compiler runs; until they are done the glass shows its surface without refraction, then
-          draws. Firefox cannot report progress and builds them on the spot. To have glass draw on
-          its first frame, start that work early — at app start, on route prefetch, or on hover of
-          a link to a page with glass:
+          The WebGL renderer needs shader programs: two for the blur, one for rect glass, and one
+          for merged shapes. Chrome and Safari build them in the background, so mounting the first
+          piece of glass does not stall the page while the compiler runs; until they are done the
+          glass shows its surface without refraction, then draws. Firefox cannot report progress
+          and builds them on the spot, the merged one when a merged shape is first drawn. To have
+          glass draw on its first frame, start that work early — at app start, on route prefetch,
+          or on hover of a link to a page with glass:
         </p>
         <CodeBlock>{`import { preloadLiquidGlass } from "liquid-glass";
 
