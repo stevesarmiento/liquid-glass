@@ -653,6 +653,29 @@ describe("copying into the visible canvases", () => {
     compositor.destroy();
   });
 
+  it("re-applies 'copy' when someone else reset the 2D context between frames", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const target = createStub2dCanvas();
+    const instance = compositor.register({ canvas: target.canvas });
+    const input = makeDrawInput();
+    instance.update(input);
+    compositor.flush();
+
+    // The canvas's owner assigns its width (same value): that still resets
+    // the context state, without the compositor resizing anything.
+    target.canvas.width = target.canvas.width;
+    instance.update(input);
+    compositor.flush();
+    // Or sets a mode of its own.
+    target.canvas.getContext("2d")!.globalCompositeOperation = "source-over";
+    instance.update(input);
+    compositor.flush();
+
+    expect(target.compositeAtDraw).toEqual(["copy", "copy", "copy"]);
+    compositor.destroy();
+  });
+
   it("does not resize a target that already has the output size", () => {
     const { gl } = createStubGl();
     const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;

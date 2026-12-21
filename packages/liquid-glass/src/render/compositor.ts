@@ -134,8 +134,6 @@ interface InstanceRecord {
   destroyed: boolean;
   /** The target canvas's 2D context, looked up once. */
   context: CanvasRenderingContext2D | null;
-  /** Whether `context` is known to be in "copy" compositing (reset by a canvas resize). */
-  copyMode: boolean;
 }
 
 /** One instance's draw, resolved to device pixels. */
@@ -447,14 +445,15 @@ export function createGlassCompositor(
       if (target.width !== outW || target.height !== outH) {
         target.width = outW;
         target.height = outH;
-        // Resizing resets the 2D context state back to "source-over".
-        record.copyMode = false;
       }
       // "copy" replaces the canvas with the source rectangle, so there is
-      // nothing to clear first.
-      if (!record.copyMode) {
+      // nothing to clear first. The mode is read back rather than remembered:
+      // anything that resets the 2D context (our resize above, the owner
+      // assigning `canvas.width`, a restored 2D context) puts it back to
+      // "source-over", and one frame drawn OVER the last would double every
+      // translucent edge.
+      if (context.globalCompositeOperation !== "copy") {
         context.globalCompositeOperation = "copy";
-        record.copyMode = true;
       }
       context.drawImage(source, x, y, outW, outH, 0, 0, outW, outH);
     }
@@ -579,7 +578,6 @@ export function createGlassCompositor(
         lastInput: null,
         destroyed: false,
         context: null,
-        copyMode: false,
       };
       instances.add(record);
       if (failed) target.onFallback?.();

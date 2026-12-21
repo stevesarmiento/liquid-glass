@@ -180,6 +180,34 @@ for (const kind of KINDS) {
       expectSamePixels(renderReference(pill), actual, "pill over an opaque frame");
     });
 
+    it("still replaces old pixels after the canvas's owner reset its 2D context", async () => {
+      const shared = create(kind);
+      const input = makeRectInput({ pixelRatio: 2 });
+      const reference = renderReference(input);
+      const target = document.createElement("canvas");
+      const instance = shared.register({ canvas: target });
+      instance.update(input);
+      await Promise.resolve();
+
+      // Assigning a canvas dimension, even to the same value, clears it and
+      // puts its context back to "source-over".
+      target.width = target.width;
+      instance.update(input);
+      await Promise.resolve();
+      expectSamePixels(reference, readCanvas(target), "frame after the reset");
+      // The frame after that lands on a canvas that already holds a frame:
+      // drawn over it instead of replacing it, translucent edges would double.
+      instance.update(input);
+      await Promise.resolve();
+      expectSamePixels(reference, readCanvas(target), "second frame after the reset");
+
+      // The owner changing the mode by hand is undone the same way.
+      target.getContext("2d")!.globalCompositeOperation = "lighter";
+      instance.update(input);
+      await Promise.resolve();
+      expectSamePixels(reference, readCanvas(target), "after a foreign composite mode");
+    });
+
     it("leaves instances that were not updated untouched", async () => {
       const shared = create(kind);
       const inputA = makeRectInput({ pixelRatio: 2, seed: 1 });
