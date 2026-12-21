@@ -50,7 +50,15 @@ Consumers install `liquid-glass`. They do not need Rust tooling. Contributors ne
 - `createLiquidGlassController` is the scene-level browser adapter. Use it for a floating lens over DOM/image content.
 - `createWebglGlassRenderer` is the GPU adapter for image/canvas scenes. The controller and `GlassNode` prefer it automatically where the canvas path applies; it is also usable standalone for video/canvas pipelines.
 - `renderLocalGlassCanvas` is the component-local canvas adapter. Use it when a component can draw its own local source scene (`renderLocalGlassWebgl` is its GPU twin).
-- `GlassNode` is the React primitive over SVG/canvas local rendering.
+- `createGlassNode` is the component-level node without a framework: one
+  element with a refracting canvas and its surface, drawn from a canvas
+  source through the shared compositor.
+- `GlassNode` is the React primitive over SVG/canvas local rendering. Its
+  canvas path is the same node: both read their derivations from
+  `node/derive.ts`, tell resize bursts apart with `node/transient-lens.ts`
+  and draw through `node/painter.ts`, and
+  `browser/glass-node.browser.test.ts` holds the two to the same element and
+  the same pixels in Chrome, WebKit and Firefox.
 - `GlassSurface` is the decorative surface layer used by component nodes.
 
 ### Inside the controller
@@ -201,12 +209,33 @@ Glass cost scales with animated pixels, not element count. The invariants:
   the standalone renderer (the reference) and through the compositor and
   requires identical pixels; a change that claims to be pixel-neutral has to
   keep it green. `motion.browser.test.ts` runs the frame loop, the springs
-  and the hooks against the real frame clock and layout engine. System Chrome by default; `LG_BROWSER=webkit`, `firefox` or
+  and the hooks against the real frame clock and layout engine.
+  `glass-node.browser.test.ts` mounts the React `GlassNode` and
+  `createGlassNode` side by side and requires the same element and the same
+  pixels after every change. System Chrome by default; `LG_BROWSER=webkit`, `firefox` or
   `all` runs Playwright's builds (`bunx playwright install webkit firefox`
   once).
 - `bun run bench:browser` and `bun run bench:engine` — throughput numbers
   (compositor ms/frame by instance count; TS versus WASM map generation).
   They report, they do not assert.
+
+## Measured and Not Done
+
+- **Drawing in a worker (and the iOS 120 Hz tricks that depend on it).**
+  Moving the GL context to a worker would take the glass passes off the main
+  thread. Measured on the playground (press sweeps over the button, the
+  iPhone keypad and Control Center; a slider drag), the main thread spends
+  on blur + glass + blit per compositor flush: about 0.5–0.8 ms in Chrome,
+  1.6–2.0 ms in WebKit and 2.2–4.2 ms in Firefox, against a 16.7 ms frame.
+  WebKit held a 17 ms median frame with an 18 ms 95th percentile throughout.
+  Firefox does miss frames in the sweeps, but its GL time is at most a
+  quarter of a frame, and most of that is the copy into the visible
+  canvases, which a worker would still have to make. The worker would cost a
+  frame of lag against DOM transforms (the lens follows a CSS transform
+  written on the main thread) and the CPU fallback, which draws into the
+  same visible canvas. The most it could give back is about 4 ms on a frame
+  that draws in Firefox and under 2 ms elsewhere, so it stays undone.
+  Revisit if a page has to animate dozens of nodes at once.
 
 ## Deferred Work
 

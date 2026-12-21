@@ -133,6 +133,9 @@ export {
   type LiquidGlassControllerStats,
   type LiquidGlassRenderer,
 } from "./scene/controller";
+// A glass control without a framework: what the React GlassNode draws from a
+// canvas source, behind a plain object.
+export { createGlassNode, type GlassNodeHandle, type GlassNodeOptions } from "./node/glass-node";
 export {
   preloadLiquidGlass,
   type PreloadLiquidGlassOptions,

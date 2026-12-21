@@ -13,6 +13,7 @@ The package exposes:
 - TypeScript engine (the default)
 - optional Rust/WASM engine (`mode: "wasm"`)
 - scene-level DOM/SVG, canvas, and WebGL2 controller
+- a framework-free glass node for controls (`createGlassNode`)
 - component-local canvas and WebGL2 renderers
 - React primitives via `liquid-glass/react`
 
@@ -352,6 +353,53 @@ Constraints and behavior:
   √2 × the `::before` half-extents).
   Single-lens paths ignore `tint` entirely (style your own overlay as
   before).
+
+## Glass node (no framework)
+
+`createGlassNode` is a glass control as a plain object: one element holding a
+refracting canvas and its surface. It is what the React `GlassNode` draws
+from a canvas source — the same element, the same pixels (a real-browser
+test holds the two to pixel equality), the same shared WebGL2 context — with
+the quality governor, offscreen pausing and reduced transparency built in.
+
+```ts
+import { createGlassNode } from "liquid-glass";
+
+const node = createGlassNode({
+  lens: { width: 96, height: 56, radius: 28 },
+  sourceWidth: track.clientWidth,
+  sourceHeight: track.clientHeight,
+  lensX: 0,
+  lensY: 8,
+  // Draw what is behind the glass. `ctx` is already scaled to CSS px.
+  drawSource: ({ ctx, metrics }) => drawScene(ctx, metrics.sourceWidth, metrics.sourceHeight),
+  // Bump when the drawn content changes. While it is the same, moving the
+  // lens skips the scene redraw and its blur.
+  sourceVersion: 0,
+});
+
+// The node fills its positioned parent, so put it in a box the size of the lens.
+thumb.append(node.element);
+
+node.update({ lensX: 120 }); // any number of calls in a frame make one draw
+node.invalidate(); // redraw although no option changed
+node.destroy(); // removes the element, gives up the compositor registration
+```
+
+- Options mirror `GlassNode`'s props: `lens`, `tint`, `sourceZoom`,
+  `renderer` (`"auto"`, `"webgl"` or `"canvas"`), `surfaceTone`,
+  `surfaceBlur`, `className`, `surfaceClassName`,
+  `respectReducedTransparency`, `adaptiveQuality`, `pauseOffscreen`,
+  `resizeSettleMs`, `engineMode`, `disabled`.
+- Draws are made on the shared frame loop (`glassTicker`'s draw pass), and
+  only when something the pixels depend on changed. A new `tint` restyles the
+  surface without redrawing.
+- It refracts what `drawSource` draws. To refract live DOM, or to float a
+  lens over a page or an image, use the [controller](#controller).
+- The motion of the React controls is plain objects too
+  (`createGlassPressMachine`, `createGlassDeformationMachine`,
+  `createGlassGrabMachine`, `glassTicker`); feed their output to
+  `node.update({ lens })` and to the element's transform.
 
 ## Renderers
 
