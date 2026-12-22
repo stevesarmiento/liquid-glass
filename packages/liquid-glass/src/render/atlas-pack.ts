@@ -118,6 +118,19 @@ function stepUp(value: number, step: number, maxSize: number): number {
 }
 
 /**
+ * The smallest stepped canvas that holds a draw: what the sizer below grows
+ * to, without its memory of what earlier draws needed.
+ */
+export function snugCanvasSize(
+  neededWidth: number,
+  neededHeight: number,
+  maxSize: number,
+  step: number = CANVAS_STEP,
+): CanvasSize {
+  return { width: stepUp(neededWidth, step, maxSize), height: stepUp(neededHeight, step, maxSize) };
+}
+
+/**
  * Sizing policy for the shared GL canvas: quantised to `step`, grows
  * immediately, and gives memory back only after a sustained run of smaller
  * batches (so alternating small and large frames never thrash the canvas).
@@ -134,8 +147,7 @@ export function createCanvasSizer(
 
   return {
     next(neededWidth, neededHeight, current) {
-      const width = stepUp(neededWidth, step, maxSize);
-      const height = stepUp(neededHeight, step, maxSize);
+      const { width, height } = snugCanvasSize(neededWidth, neededHeight, maxSize, step);
 
       if (width > current.width || height > current.height) {
         // Growing restarts the window: the new size has to prove itself too big.

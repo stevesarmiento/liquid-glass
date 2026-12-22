@@ -48,7 +48,8 @@ export function formatPerfOverlay(
     `maps/s   gen ${rate(next.maps.generated, previous.maps.generated)}  hit ${hitPercent}%  (other ${rate(next.maps.generatedOutsideCache, previous.maps.generatedOutsideCache)})  ${msPerSecond(next.maps.generatedMs, previous.maps.generatedMs)} ms/s`,
     `blur/s   hit ${rate(next.blur.cacheHits, previous.blur.cacheHits)}  miss ${rate(next.blur.cacheMisses, previous.blur.cacheMisses)}`,
     `cpu ms/s source ${stage("source")}  blur ${stage("blur")}  glass ${stage("glass")}  blit ${stage("blit")}`,
-    `flush/s  ${rate(next.compositor.flushes, previous.compositor.flushes)}  (${perFlush} per flush)`,
+    // "via snapshot", "snug canvas": this browser's copies were measured slow (Firefox).
+    `flush/s  ${rate(next.compositor.flushes, previous.compositor.flushes)}  (${perFlush} per flush)${next.blitStrategy === "snapshot" ? "  via snapshot" : ""}${next.canvasFit === "snug" ? "  snug canvas" : ""}`,
     gpuLine,
     programsLine,
     `gl ctx   ${next.webglContexts.active} active (${next.webglContexts.created} created)  q${next.qualityLevel}`,

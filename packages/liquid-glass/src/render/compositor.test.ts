@@ -3162,3 +3162,465 @@ describe("state a glass pass leaves alone", () => {
     compositor.destroy();
   });
 });
+
+describe("how the copies are made: straight from the GL canvas, or from one snapshot", () => {
+  /**
+   * A compositor on a GL canvas that can be snapshotted, with a clock the
+   * copies advance: `directMs` per copy read from the GL canvas, `snapshotMs`
+   * per snapshot taken, `bitmapMs` per copy read from a snapshot.
+   */
+  function setup(
+    cost: { directMs?: number; snapshotMs?: number; bitmapMs?: number } = {},
+    options: Parameters<typeof createGlassCompositor>[0] = {},
+  ) {
+    const timing = { directMs: 0, snapshotMs: 0, bitmapMs: 0, ...cost };
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const { gl, calls } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    const snapshots: Array<{ close: ReturnType<typeof vi.fn>; drawsBefore: number }> = [];
+    const transfer = vi.fn(() => {
+      clock += timing.snapshotMs;
+      const snapshot = { close: vi.fn(), drawsBefore: count(calls, "drawArrays") };
+      snapshots.push(snapshot);
+      return snapshot;
+    });
+    Object.assign(glCanvas, { transferToImageBitmap: transfer });
+    const compositor = createGlassCompositor({ canvas: glCanvas, ...options })!;
+
+    const makeTarget = () => {
+      const target = createStub2dCanvas(() => {
+        const source = target.drawImageCalls[target.drawImageCalls.length - 1][0];
+        clock += source === glCanvas ? timing.directMs : timing.bitmapMs;
+      });
+      return target;
+    };
+    /** Registers `n` instances and returns a function that redraws them all in one flush. */
+    const scene = (n: number) => {
+      const targets = Array.from({ length: n }, makeTarget);
+      const instances = targets.map((target) => compositor.register({ canvas: target.canvas }));
+      const inputs = targets.map((_target, index) => makeDrawInput({ sceneKey: `scene-${index}` }));
+      const frame = () => {
+        for (const target of targets) target.drawImageCalls.length = 0;
+        instances.forEach((instance, index) => instance.update(inputs[index]));
+        compositor.flush();
+      };
+      /** Which image each target was copied from this frame: "gl" or the snapshot's index. */
+      const sources = () =>
+        targets.map((target) =>
+          target.drawImageCalls.map((call) =>
+            call[0] === glCanvas ? "gl" : snapshots.indexOf(call[0] as (typeof snapshots)[number]),
+          ),
+        );
+      return { targets, instances, frame, sources };
+    };
+    return { compositor, glCanvas, calls, transfer, snapshots, scene, timing };
+  }
+
+  it("copies straight from the GL canvas where that is quick, and never snapshots", () => {
+    const { compositor, transfer, scene } = setup({ directMs: 0.01 });
+    const { frame, sources } = scene(12);
+    for (let i = 0; i < 40; i += 1) {
+      frame();
+      expect(sources()).toEqual(Array(12).fill(["gl"]));
+    }
+    expect(transfer).not.toHaveBeenCalled();
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+    compositor.destroy();
+  });
+
+  it("where direct copies are slow: one direct flush, two trials, then one snapshot per flush", () => {
+    const { compositor, transfer, snapshots, scene } = setup({
+      directMs: 1,
+      snapshotMs: 0.5,
+      bitmapMs: 0.01,
+    });
+    const { frame, sources } = scene(4);
+
+    // The slow copy is noticed...
+    frame();
+    expect(sources()).toEqual(Array(4).fill(["gl"]));
+    expect(transfer).not.toHaveBeenCalled();
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+
+    // ...the next two flushes copy both ways...
+    frame();
+    expect(sources()).toEqual(Array(4).fill(["gl", 0]));
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+    frame();
+    expect(sources()).toEqual(Array(4).fill(["gl", 1]));
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("snapshot");
+
+    // ...and from then on only the snapshot is read.
+    for (let i = 2; i < 6; i += 1) {
+      frame();
+      expect(sources()).toEqual(Array(4).fill([i]));
+    }
+    expect(transfer).toHaveBeenCalledTimes(6);
+    // Every snapshot is given back as soon as it has been copied from.
+    expect(snapshots.map((snapshot) => snapshot.close.mock.calls.length)).toEqual([1, 1, 1, 1, 1, 1]);
+    compositor.destroy();
+  });
+
+  it("a snapshot copy lands exactly where the direct copy does, in copy mode", () => {
+    const direct = setup({}, { blitStrategy: "direct" });
+    const directScene = direct.scene(3);
+    directScene.frame();
+    const snapshot = setup({}, { blitStrategy: "snapshot" });
+    const snapshotScene = snapshot.scene(3);
+    snapshotScene.frame();
+
+    for (let i = 0; i < 3; i += 1) {
+      const [a] = directScene.targets[i].drawImageCalls;
+      const [b] = snapshotScene.targets[i].drawImageCalls;
+      expect(b.slice(1)).toEqual(a.slice(1));
+      expect(snapshotScene.targets[i].compositeAtDraw).toEqual(["copy"]);
+      expect(snapshotScene.targets[i].canvas.width).toBe(directScene.targets[i].canvas.width);
+      expect(snapshotScene.targets[i].canvas.height).toBe(directScene.targets[i].canvas.height);
+    }
+    // The rectangles are distinct pieces of the one snapshot.
+    const rects = snapshotScene.targets.map((target) => sourceRect(target.drawImageCalls[0]));
+    expect(rectsOverlap(rects[0], rects[1]) || rectsOverlap(rects[1], rects[2])).toBe(false);
+    direct.compositor.destroy();
+    snapshot.compositor.destroy();
+  });
+
+  it("takes the snapshot after every glass pass of the flush has been drawn", () => {
+    const { compositor, calls, snapshots, scene } = setup({}, { blitStrategy: "snapshot" });
+    const { frame } = scene(3);
+    const before = count(calls, "drawArrays");
+    frame();
+    const after = count(calls, "drawArrays");
+    expect(after).toBeGreaterThan(before);
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].drawsBefore).toBe(after);
+    compositor.destroy();
+  });
+
+  it("once switched, a flush of a single instance is still copied directly", () => {
+    const { compositor, transfer, scene } = setup({ directMs: 1, snapshotMs: 0.5 });
+    const many = scene(4);
+    many.frame();
+    many.frame();
+    many.frame();
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("snapshot");
+    transfer.mockClear();
+
+    const one = scene(1);
+    one.frame();
+    expect(one.sources()).toEqual([["gl"]]);
+    expect(transfer).not.toHaveBeenCalled();
+    compositor.destroy();
+  });
+
+  it("slow single copies never start a trial", () => {
+    const { compositor, transfer, scene } = setup({ directMs: 30, snapshotMs: 0.1 });
+    const { frame, sources } = scene(1);
+    for (let i = 0; i < 10; i += 1) frame();
+    expect(sources()).toEqual([["gl"]]);
+    expect(transfer).not.toHaveBeenCalled();
+    compositor.destroy();
+  });
+
+  it("stays direct when the snapshot is no faster", () => {
+    const { compositor, transfer, scene } = setup({ directMs: 1, snapshotMs: 3.9 });
+    const { frame, sources } = scene(4);
+    frame();
+    frame();
+    expect(sources()).toEqual(Array(4).fill(["gl", 0]));
+    // After one lost trial, two slow copies pass before the next.
+    frame();
+    expect(sources()).toEqual(Array(4).fill(["gl"]));
+    frame();
+    expect(sources()).toEqual(Array(4).fill(["gl"]));
+    frame();
+    expect(sources()).toEqual(Array(4).fill(["gl", 1]));
+    expect(transfer).toHaveBeenCalledTimes(2);
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+    compositor.destroy();
+  });
+
+  it("times a trial's two copies apart: the snapshot's time is not counted against the direct copy", () => {
+    // Direct 4 x 1 ms = 4 ms; the snapshot 2.9 ms wins (at most 3) only if it is timed alone.
+    const { compositor, scene } = setup({ directMs: 1, snapshotMs: 2.9 });
+    const { frame } = scene(4);
+    frame();
+    frame();
+    frame();
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("snapshot");
+    compositor.destroy();
+  });
+
+  it("counts the copies from the snapshot in its time", () => {
+    // 2 ms for the snapshot and 4 x 0.3 ms to copy from it: 3.2 ms against the direct 4.
+    const { compositor, scene } = setup({ directMs: 1, snapshotMs: 2, bitmapMs: 0.3 });
+    const { frame } = scene(4);
+    for (let i = 0; i < 6; i += 1) frame();
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+    compositor.destroy();
+  });
+
+  it("the blit stage time covers both copies of a trial", () => {
+    const { compositor, scene } = setup({ directMs: 1, snapshotMs: 0.5 });
+    const { frame } = scene(4);
+    frame();
+    expect(getGlassPerfSnapshot().stages.blit).toEqual({ ms: 4, count: 1 });
+    frame();
+    expect(getGlassPerfSnapshot().stages.blit).toEqual({ ms: 8.5, count: 2 });
+    compositor.destroy();
+  });
+
+  it("a canvas that cannot be snapshotted is copied directly however slow that is", () => {
+    vi.spyOn(performance, "now").mockImplementation(() => 0);
+    const { gl } = createStubGl();
+    for (const blitStrategy of ["auto", "snapshot"] as const) {
+      const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl), blitStrategy })!;
+      // Known from the start, not found out by a snapshot failing.
+      expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+      const targets = [createStub2dCanvas(), createStub2dCanvas()];
+      const instances = targets.map((target) => compositor.register({ canvas: target.canvas }));
+      instances.forEach((instance, index) => instance.update(makeDrawInput({ sceneKey: `s${index}` })));
+      compositor.flush();
+      expect(targets.map((target) => target.drawImageCalls.length)).toEqual([1, 1]);
+      expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+      compositor.destroy();
+    }
+  });
+
+  it("a snapshot that cannot be taken falls back to the direct copy for that flush, and for good", () => {
+    const { compositor, transfer, scene } = setup({}, { blitStrategy: "snapshot" });
+    transfer.mockImplementation(() => {
+      throw new Error("context lost");
+    });
+    const { frame, sources } = scene(3);
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("snapshot");
+    frame();
+    expect(sources()).toEqual(Array(3).fill(["gl"]));
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+    frame();
+    expect(sources()).toEqual(Array(3).fill(["gl"]));
+    expect(transfer).toHaveBeenCalledTimes(1);
+    expect(getGlassPerfSnapshot().compositor).toEqual({ flushes: 2, instances: 6 });
+    compositor.destroy();
+  });
+
+  it("a snapshot that cannot be taken during a trial ends the trials", () => {
+    const { compositor, transfer, scene } = setup({ directMs: 1 });
+    transfer.mockImplementation(() => {
+      throw new Error("not today");
+    });
+    const { frame, sources } = scene(4);
+    for (let i = 0; i < 5; i += 1) {
+      frame();
+      expect(sources()).toEqual(Array(4).fill(["gl"]));
+    }
+    expect(transfer).toHaveBeenCalledTimes(1);
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+    compositor.destroy();
+  });
+
+  it("gives the snapshot back even when copying from it throws", () => {
+    const { compositor, snapshots, scene } = setup({}, { blitStrategy: "snapshot" });
+    const { targets, frame } = scene(2);
+    const context = targets[1].canvas.getContext("2d") as CanvasRenderingContext2D;
+    vi.spyOn(context, "drawImage").mockImplementation(() => {
+      throw new Error("tainted");
+    });
+    expect(frame).toThrow("tainted");
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].close).toHaveBeenCalledTimes(1);
+    compositor.destroy();
+  });
+
+  it("takes one snapshot per chunk when a flush does not fit the shared canvas at once", () => {
+    const { compositor, transfer, snapshots } = setup({}, { blitStrategy: "snapshot" });
+    const targets = [createStub2dCanvas(), createStub2dCanvas(), createStub2dCanvas()];
+    const instances = targets.map((target) => compositor.register({ canvas: target.canvas }));
+    // Two of these fill the 4096-wide canvas; the third starts a second chunk.
+    instances.forEach((instance, index) =>
+      instance.update(makeSizedInput(3000, 3000, { sceneKey: `big-${index}` })),
+    );
+    compositor.flush();
+    expect(transfer).toHaveBeenCalledTimes(3);
+    targets.forEach((target, index) => {
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(target.drawImageCalls[0][0]).toBe(snapshots[index]);
+    });
+    compositor.destroy();
+  });
+
+  it('fixed to "direct" it never snapshots, however slow the copies', () => {
+    const { compositor, transfer, scene } = setup({ directMs: 5 }, { blitStrategy: "direct" });
+    const { frame, sources } = scene(6);
+    for (let i = 0; i < 8; i += 1) {
+      frame();
+      expect(sources()).toEqual(Array(6).fill(["gl"]));
+    }
+    expect(transfer).not.toHaveBeenCalled();
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+    compositor.destroy();
+  });
+
+  it("a new compositor starts from the direct copy again", () => {
+    const first = setup({ directMs: 1, snapshotMs: 0.5 });
+    const scene = first.scene(4);
+    scene.frame();
+    scene.frame();
+    scene.frame();
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("snapshot");
+    first.compositor.destroy();
+
+    const second = setup({ directMs: 0.01 });
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("direct");
+    second.compositor.destroy();
+  });
+
+  it("resetting the perf counters leaves the strategy, which is a state", () => {
+    const { compositor, scene } = setup({}, { blitStrategy: "snapshot" });
+    scene(2).frame();
+    resetGlassPerfCounters();
+    expect(getGlassPerfSnapshot().blitStrategy).toBe("snapshot");
+    compositor.destroy();
+  });
+});
+
+describe("how big the shared canvas is kept: roomy, or snug where copies hold the main thread", () => {
+  /**
+   * A compositor whose clock advances by `copyMs` for every copy read from
+   * the GL canvas, with twelve registered instances.
+   */
+  function setup(copyMs: number, options: Parameters<typeof createGlassCompositor>[0] = {}) {
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const { gl } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas, ...options })!;
+    const targets = Array.from({ length: 12 }, () =>
+      createStub2dCanvas(() => {
+        clock += copyMs;
+      }),
+    );
+    const instances = targets.map((target) => compositor.register({ canvas: target.canvas }));
+    /** Redraws the first `n` instances in one flush and returns the shared canvas's size after it. */
+    const draw = (n: number) => {
+      for (let index = 0; index < n; index += 1) {
+        instances[index].update(makeSizedInput(200, 100, { sceneKey: `scene-${index}` }));
+      }
+      compositor.flush();
+      return { width: glCanvas.width, height: glCanvas.height };
+    };
+    return { compositor, glCanvas, targets, draw };
+  }
+
+  /** What one instance and all twelve need: see the first test. */
+  const ONE = { width: 256, height: 128 };
+  const ALL = { width: 512, height: 640 };
+
+  it("the fixture: twelve instances need a bigger canvas than one", () => {
+    const { compositor, draw } = setup(0, { canvasFit: "snug" });
+    expect(draw(12)).toEqual(ALL);
+    expect(draw(1)).toEqual(ONE);
+    expect(ALL.width * ALL.height).toBeGreaterThan(ONE.width * ONE.height);
+    compositor.destroy();
+  });
+
+  it("where copies are quick the canvas keeps the size of the largest recent flush", () => {
+    const { compositor, draw } = setup(0.01);
+    expect(draw(12)).toEqual(ALL);
+    for (let flush = 0; flush < 40; flush += 1) expect(draw(1)).toEqual(ALL);
+    expect(getGlassPerfSnapshot().canvasFit).toBe("roomy");
+    compositor.destroy();
+  });
+
+  it("where copies hold the main thread, the eighth such flush makes the canvas snug from the next one on", () => {
+    const { compositor, draw } = setup(1);
+    expect(draw(12)).toEqual(ALL);
+    for (let flush = 2; flush <= 8; flush += 1) {
+      expect(getGlassPerfSnapshot().canvasFit).toBe("roomy");
+      expect(draw(1)).toEqual(ALL);
+    }
+    expect(getGlassPerfSnapshot().canvasFit).toBe("snug");
+
+    // Each flush now gets the canvas it needs, and no more.
+    expect(draw(1)).toEqual(ONE);
+    expect(draw(12)).toEqual(ALL);
+    expect(draw(1)).toEqual(ONE);
+    expect(draw(1)).toEqual(ONE);
+    expect(getGlassPerfSnapshot().canvasFit).toBe("snug");
+    compositor.destroy();
+  });
+
+  it("a snug canvas is copied from at the same place, into the same pixels", () => {
+    const roomy = setup(0, { canvasFit: "roomy" });
+    const snug = setup(0, { canvasFit: "snug" });
+    for (const { draw } of [roomy, snug]) {
+      draw(12);
+      draw(3);
+    }
+    expect([roomy.glCanvas.width, roomy.glCanvas.height]).toEqual([ALL.width, ALL.height]);
+    expect(snug.glCanvas.width * snug.glCanvas.height).toBeLessThan(ALL.width * ALL.height);
+    for (let index = 0; index < 12; index += 1) {
+      const a = roomy.targets[index];
+      const b = snug.targets[index];
+      expect(b.drawImageCalls.length).toBe(index < 3 ? 2 : 1);
+      expect(b.drawImageCalls.map((call) => call.slice(1))).toEqual(
+        a.drawImageCalls.map((call) => call.slice(1)),
+      );
+      expect(b.canvas.width).toBe(a.canvas.width);
+      expect(b.canvas.height).toBe(a.canvas.height);
+    }
+    roomy.compositor.destroy();
+    snug.compositor.destroy();
+  });
+
+  it("snapshot copies that hold the main thread count the same", () => {
+    let clock = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const { gl } = createStubGl();
+    const glCanvas = createStubGlCanvas(gl);
+    Object.assign(glCanvas, {
+      transferToImageBitmap: () => {
+        clock += 1;
+        return { close: vi.fn() };
+      },
+    });
+    const compositor = createGlassCompositor({ canvas: glCanvas, blitStrategy: "snapshot" })!;
+    const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+    for (let flush = 1; flush <= 8; flush += 1) {
+      expect(getGlassPerfSnapshot().canvasFit).toBe("roomy");
+      instance.update(makeDrawInput());
+      compositor.flush();
+    }
+    expect(getGlassPerfSnapshot().canvasFit).toBe("snug");
+    compositor.destroy();
+  });
+
+  it('"roomy" keeps the sizer however long the copies take, "snug" never uses it', () => {
+    const roomy = setup(30, { canvasFit: "roomy" });
+    expect(roomy.draw(12)).toEqual(ALL);
+    for (let flush = 0; flush < 40; flush += 1) expect(roomy.draw(1)).toEqual(ALL);
+    expect(getGlassPerfSnapshot().canvasFit).toBe("roomy");
+    roomy.compositor.destroy();
+
+    const snug = setup(0, { canvasFit: "snug" });
+    expect(getGlassPerfSnapshot().canvasFit).toBe("snug");
+    expect(snug.draw(12)).toEqual(ALL);
+    expect(snug.draw(1)).toEqual(ONE);
+    snug.compositor.destroy();
+  });
+
+  it("a new compositor reports its own fit, not the last one's", () => {
+    setup(0, { canvasFit: "snug" }).compositor.destroy();
+    expect(getGlassPerfSnapshot().canvasFit).toBe("snug");
+    const { compositor } = setup(0);
+    expect(getGlassPerfSnapshot().canvasFit).toBe("roomy");
+    compositor.destroy();
+  });
+
+  it("the fit is a state: resetting the counters leaves it", () => {
+    const { compositor } = setup(0, { canvasFit: "snug" });
+    resetGlassPerfCounters();
+    expect(getGlassPerfSnapshot().canvasFit).toBe("snug");
+    compositor.destroy();
+  });
+});

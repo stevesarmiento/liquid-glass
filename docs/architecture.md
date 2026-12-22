@@ -109,6 +109,32 @@ Glass cost scales with animated pixels, not element count. The invariants:
   once per instance; a React commit or a rAF tick is one flush however many
   nodes it touches. The glass shader takes its coordinates from the exact
   pixel position, so a draw is bit-identical wherever it is packed.
+- **The copy out is chosen by measuring.** Chrome and Safari copy a
+  rectangle of the GL canvas on the GPU (about 0.01 ms of main thread).
+  In Firefox every copy holds the main thread, for a time that grows with
+  the size of the whole GL canvas (as if it were read back each time), so a
+  flush costs instances times canvas area: 24 pills took 24 ms a frame. The compositor
+  (`render/blit-strategy.ts`) starts with direct copies; when one flush of
+  two or more holds the main thread for 2 ms, the next flushes copy both
+  ways and time each, and after the snapshot wins twice running every flush
+  takes one `transferToImageBitmap()` snapshot and copies from that (the
+  same pixels; 24 pills: 2.4 ms). Where direct copies are quick nothing is
+  tried. `__LIQUID_GLASS_PERF__.snapshot().blitStrategy` says which is in
+  use. Measured on Playwright's Firefox build only; a Firefox whose direct
+  copy is fast would simply stay on it.
+- **So is the size of the shared canvas.** A page mostly redraws one
+  control at a time, which the snapshot does nothing for: what that copy
+  costs in Firefox is the canvas it reads, and the sizer keeps the canvas as
+  big as the largest recent flush (the mount). So once 8 of 16 flushes in a
+  row have each held the main thread for a millisecond, the canvas is sized
+  for each flush instead ("snug": still in 128 px steps, no memory of
+  earlier flushes). On the playground in Firefox that took the copy from
+  2.1 to 1.4 ms a flush on the button, 2.6 to 2.1 on the keypad and 7.8 to
+  3.6 on Control Center (five runs each); frames missed in those sweeps did
+  not change, the copy is not what misses them. Chrome and Safari never
+  meet the condition and keep the sizer: resizing a WebGL canvas is what
+  costs there (+0.4 to 0.5 ms a frame when a pill and a panel take turns).
+  `snapshot().canvasFit` says which is in use.
   `compositor.flush()` draws sooner; pixels are otherwise on screen in the
   same frame as the call.
 - **Displacement maps are globally cached.** `getCachedDisplacementMap`
@@ -191,7 +217,9 @@ Glass cost scales with animated pixels, not element count. The invariants:
   `adaptiveQuality={false}`.
 - **Counters are always on.** `scene/perf-stats.ts` exposes draws/sec by
   backend, map/blur cache hit rates, main-thread time per stage (source,
-  blur, glass, blit), compositor flushes and instances per flush, shader
+  blur, glass, blit), compositor flushes and instances per flush, how the
+  compositor copies out and sizes its canvas (`blitStrategy`, `canvasFit`),
+  shader
   program builds (main-thread time and time until usable), and live GL
   context counts (`__LIQUID_GLASS_PERF__.snapshot()` in the console; the
   playground renders a PerfOverlay). GPU time per flush is opt-in
@@ -212,7 +240,9 @@ Glass cost scales with animated pixels, not element count. The invariants:
   and the hooks against the real frame clock and layout engine.
   `glass-node.browser.test.ts` mounts the React `GlassNode` and
   `createGlassNode` side by side and requires the same element and the same
-  pixels after every change. System Chrome by default; `LG_BROWSER=webkit`, `firefox` or
+  pixels after every change. `blit-strategy.browser.test.ts` requires the
+  snapshot copy and the snug canvas to give the pixels of the direct copy
+  and the roomy canvas, and checks which each browser settles on. System Chrome by default; `LG_BROWSER=webkit`, `firefox` or
   `all` runs Playwright's builds (`bunx playwright install webkit firefox`
   once).
 - `bun run bench:browser` and `bun run bench:engine` — throughput numbers
@@ -230,7 +260,9 @@ Glass cost scales with animated pixels, not element count. The invariants:
   WebKit held a 17 ms median frame with an 18 ms 95th percentile throughout.
   Firefox does miss frames in the sweeps, but its GL time is at most a
   quarter of a frame, and most of that is the copy into the visible
-  canvases, which a worker would still have to make. The worker would cost a
+  canvases, which a worker would still have to make (and which has since
+  been cut down on the main thread: see "The copy out is chosen by
+  measuring" and the bullet after it, above). The worker would cost a
   frame of lag against DOM transforms (the lens follows a CSS transform
   written on the main thread) and the CPU fallback, which draws into the
   same visible canvas. The most it could give back is about 4 ms on a frame

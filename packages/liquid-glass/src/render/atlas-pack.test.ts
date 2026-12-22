@@ -4,6 +4,7 @@ import {
   CANVAS_STEP,
   SHRINK_AFTER_FLUSHES,
   createCanvasSizer,
+  snugCanvasSize,
   packShelves,
   type PackItem,
   type PackedChunk,
@@ -254,5 +255,32 @@ describe("createCanvasSizer", () => {
     size = sizer.next(10, 10, size);
     expect(size).toEqual({ width: 128, height: 128 });
     expect(sizer.next(10, 10, size)).toEqual({ width: 64, height: 64 });
+  });
+});
+
+describe("snugCanvasSize", () => {
+  it("rounds each axis up to the step, on its own", () => {
+    expect(snugCanvasSize(192, 112, 4096)).toEqual({ width: 256, height: 128 });
+    expect(snugCanvasSize(128, 129, 4096)).toEqual({ width: 128, height: 256 });
+  });
+
+  it("is never smaller than one step", () => {
+    expect(snugCanvasSize(1, 1, 4096)).toEqual({ width: CANVAS_STEP, height: CANVAS_STEP });
+    expect(snugCanvasSize(0, 0, 4096)).toEqual({ width: CANVAS_STEP, height: CANVAS_STEP });
+  });
+
+  it("clamps to maxSize", () => {
+    expect(snugCanvasSize(5000, 300, 1000)).toEqual({ width: 1000, height: 384 });
+  });
+
+  it("honours a custom step", () => {
+    expect(snugCanvasSize(100, 10, 4096, 64)).toEqual({ width: 128, height: 64 });
+  });
+
+  it("is what the sizer gives a first draw, and has no memory of earlier ones", () => {
+    const sizer = createCanvasSizer(4096);
+    expect(snugCanvasSize(700, 300, 4096)).toEqual(sizer.next(700, 300, { width: 0, height: 0 }));
+    snugCanvasSize(4000, 4000, 4096);
+    expect(snugCanvasSize(100, 100, 4096)).toEqual({ width: 128, height: 128 });
   });
 });

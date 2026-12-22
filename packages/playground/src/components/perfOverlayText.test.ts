@@ -25,6 +25,8 @@ function snapshot(overrides: Partial<GlassPerfSnapshot> = {}): GlassPerfSnapshot
       blit: { ms: 0, count: 0 },
     },
     compositor: { flushes: 0, instances: 0 },
+    blitStrategy: "direct",
+    canvasFit: "roomy",
     gpu: { ms: 0, samples: 0, supported: null },
     webglContexts: { created: 1, destroyed: 0, active: 1, lost: 0 },
     programs: { builds: 0, parallel: null, blockedMs: 0, readyMs: 0 },
@@ -41,6 +43,30 @@ describe("formatPerfOverlay", () => {
     expect(text).toContain("cpu ms/s source 0.0  blur 0.0  glass 0.0  blit 0.0");
     expect(text).toContain("flush/s  0  (0 per flush)");
     expect(text).toContain("gpu      —");
+  });
+
+  it("says when the compositor copies from a snapshot, as of the newer reading", () => {
+    const direct = snapshot({ compositor: { flushes: 30, instances: 60 } });
+    const viaSnapshot = snapshot({ compositor: { flushes: 30, instances: 60 }, blitStrategy: "snapshot" });
+    expect(formatPerfOverlay(snapshot(), direct, 0.5)).toMatch(/^flush\/s {2}60 {2}\(2\.0 per flush\)$/m);
+    expect(formatPerfOverlay(snapshot(), viaSnapshot, 0.5)).toMatch(
+      /^flush\/s {2}60 {2}\(2\.0 per flush\) {2}via snapshot$/m,
+    );
+    // What it copied with before does not matter.
+    expect(formatPerfOverlay(viaSnapshot, direct, 0.5)).not.toContain("via snapshot");
+  });
+
+  it("says when the shared canvas is kept snug, after the way it copies", () => {
+    const flushes = { compositor: { flushes: 30, instances: 60 } };
+    const snug = snapshot({ ...flushes, canvasFit: "snug" });
+    const both = snapshot({ ...flushes, canvasFit: "snug", blitStrategy: "snapshot" });
+    expect(formatPerfOverlay(snapshot(), snug, 0.5)).toMatch(
+      /^flush\/s {2}60 {2}\(2\.0 per flush\) {2}snug canvas$/m,
+    );
+    expect(formatPerfOverlay(snapshot(), both, 0.5)).toMatch(
+      /^flush\/s {2}60 {2}\(2\.0 per flush\) {2}via snapshot {2}snug canvas$/m,
+    );
+    expect(formatPerfOverlay(snug, snapshot(flushes), 0.5)).not.toContain("snug canvas");
   });
 
   it("reports shader program builds as totals, and whether they ran in the background", () => {

@@ -9,9 +9,17 @@ import {
   glassWebglContextCreated,
   glassWebglContextDestroyed,
   glassWebglContextLost,
+  setGlassBlitStrategy,
+  setGlassCanvasFit,
   setGlassGpuTimingSupported,
 } from "../scene/perf-stats";
-import { createCanvasSizer, packShelves } from "./atlas-pack";
+import { createCanvasSizer, packShelves, snugCanvasSize } from "./atlas-pack";
+import {
+  createBlitChooser,
+  createCanvasFitChooser,
+  type BlitStrategyMode,
+  type CanvasFitMode,
+} from "./blit-strategy";
 import {
   blurredSceneMatches,
   createBlurredScene,
@@ -61,9 +69,19 @@ import { GLASS_PROGRAM_KINDS, glassProgramKind, type GlassProgramKind } from "./
  * them (a React commit, a rAF tick), and keeps draw→copy in one task, which
  * `preserveDrawingBuffer: false` requires. Call `flush()` to draw sooner.
  *
- * Copying from one `transferToImageBitmap()` snapshot instead was measured
- * and rejected: it adds a fixed ~0.85 ms per flush in Chrome and is never
- * faster than the direct copy once frames are a task apart.
+ * The copies come straight from the GL canvas, except where the browser is
+ * seen to read the whole canvas back for each one (Firefox): there the flush
+ * takes one `transferToImageBitmap()` snapshot and every copy reads that
+ * (24 pills: 24 ms a frame down to 2.4). The snapshot is not the default
+ * because it costs Chrome a fixed ~0.7 ms per flush and Safari more, and is
+ * never faster there. See blit-strategy.ts for how the choice is made.
+ *
+ * The shared canvas is sized by the canvas sizer (atlas-pack.ts), which
+ * keeps it as big as the largest recent flush so that it is rarely resized.
+ * Where copies are seen to hold the main thread (Firefox again) each one
+ * costs the canvas it reads, so there the canvas is sized for each flush
+ * instead: a control redrawn on its own no longer pays for the canvas the
+ * mount needed. Also chosen by measuring, in blit-strategy.ts.
  *
  * Resource sharing:
  * - one set of programs / VAO / quad / blur scratch buffer for the whole
@@ -209,6 +227,20 @@ export interface CreateGlassCompositorOptions {
    */
   maxBlurredSceneBytes?: number;
   /**
+   * @internal How rectangles are copied out of the shared canvas. Default
+   * "auto": directly, switching to one snapshot per flush where direct
+   * copies are measured to be slow (see blit-strategy.ts). The test seam for
+   * comparing the two.
+   */
+  blitStrategy?: BlitStrategyMode;
+  /**
+   * @internal How big the shared canvas is kept. Default "auto": roomy (the
+   * canvas sizer), switching to snug (sized for each flush) where copies are
+   * measured to hold the main thread (see blit-strategy.ts). The test seam
+   * for comparing the two.
+   */
+  canvasFit?: CanvasFitMode;
+  /**
    * @internal Glass programs to build with the compositor; the others are
    * built when an instance first needs them. Default: the rect one, and
    * where the browser builds in the background the rest as well (started
@@ -245,9 +277,7 @@ function createSharedCanvas(): { canvas: SharedCanvas; gl: WebGL2RenderingContex
 }
 
 /** @internal Exported for tests; consumers use getSharedGlassCompositor. */
-export function createGlassCompositor(
-  options: CreateGlassCompositorOptions = {},
-): GlassCompositor | null {
+export function createGlassCompositor(options: CreateGlassCompositorOptions = {}): GlassCompositor | null {
   let shared: { canvas: SharedCanvas; gl: WebGL2RenderingContext } | null;
   if (options.canvas) {
     const provided = getWebgl2Context(options.canvas);
@@ -285,6 +315,13 @@ export function createGlassCompositor(
   const lossTimestamps: number[] = [];
   const loseContextExt = safeGetLoseContextExtension(gl);
   const sizer = createCanvasSizer(MAX_SHARED_CANVAS_SIZE);
+  const blitChooser = createBlitChooser({
+    canSnapshot: typeof (glCanvas as Partial<OffscreenCanvas>).transferToImageBitmap === "function",
+    mode: options.blitStrategy,
+  });
+  setGlassBlitStrategy(blitChooser.strategy);
+  const fitChooser = createCanvasFitChooser(options.canvasFit);
+  setGlassCanvasFit(fitChooser.fit);
 
   // Pooled map textures, keyed by DisplacementMap identity. Insertion order
   // doubles as LRU order (delete + re-set on hit).
@@ -614,8 +651,7 @@ export function createGlassCompositor(
     if (timerExt === undefined) {
       let ext: GpuTimerExtension | null = null;
       try {
-        ext =
-          (gl.getExtension?.("EXT_disjoint_timer_query_webgl2") as GpuTimerExtension | null) ?? null;
+        ext = (gl.getExtension?.("EXT_disjoint_timer_query_webgl2") as GpuTimerExtension | null) ?? null;
       } catch {
         ext = null;
       }
@@ -688,12 +724,11 @@ export function createGlassCompositor(
     });
   }
 
-  /** Copies each drawn rectangle into its instance's visible canvas. Runs after ALL the chunk's GL draws. */
-  function blit(placed: ReadonlyArray<{ job: Job; x: number; y: number }>): void {
-    const startedAt = glassNow();
-    // Every GL draw of this chunk is already issued, so the canvas does not
-    // change between these copies and the browser resolves it once.
-    const source = glCanvas as CanvasImageSource;
+  /** Copies each rectangle of `source` into its instance's visible canvas. */
+  function copyFrom(
+    source: CanvasImageSource,
+    placed: ReadonlyArray<{ job: Job; x: number; y: number }>,
+  ): void {
     for (const { job, x, y } of placed) {
       const { record, context, outW, outH } = job;
       const target = record.target.canvas;
@@ -712,6 +747,58 @@ export function createGlassCompositor(
       }
       context.drawImage(source, x, y, outW, outH, 0, 0, outW, outH);
     }
+  }
+
+  /**
+   * Copies the rectangles from one snapshot of the shared canvas. False (and
+   * nothing copied) when the snapshot cannot be taken.
+   */
+  function copyFromSnapshot(placed: ReadonlyArray<{ job: Job; x: number; y: number }>): boolean {
+    let snapshot: ImageBitmap;
+    try {
+      // Takes the drawing buffer with it; the canvas starts the next chunk
+      // empty, which every chunk draws over in full anyway.
+      snapshot = (glCanvas as OffscreenCanvas).transferToImageBitmap();
+    } catch {
+      blitChooser.snapshotFailed();
+      setGlassBlitStrategy(blitChooser.strategy);
+      return false;
+    }
+    try {
+      copyFrom(snapshot, placed);
+    } finally {
+      snapshot.close();
+    }
+    return true;
+  }
+
+  /** Copies each drawn rectangle into its instance's visible canvas. Runs after ALL the chunk's GL draws. */
+  function blit(placed: ReadonlyArray<{ job: Job; x: number; y: number }>): void {
+    const startedAt = glassNow();
+    const plan = blitChooser.plan(placed.length);
+    let copyMs: number;
+    if (plan === "snapshot" && copyFromSnapshot(placed)) {
+      copyMs = glassNow() - startedAt;
+    } else {
+      // Every GL draw of this chunk is already issued, so the canvas does not
+      // change between these copies and the browser resolves it once.
+      copyFrom(glCanvas as CanvasImageSource, placed);
+      copyMs = glassNow() - startedAt;
+      if (plan === "trial") {
+        // The same rectangles again, from a snapshot: same pixels, timed.
+        const snapshotStartedAt = glassNow();
+        if (copyFromSnapshot(placed)) {
+          blitChooser.trialTook(copyMs, glassNow() - snapshotStartedAt);
+          setGlassBlitStrategy(blitChooser.strategy);
+        }
+      } else {
+        blitChooser.directTook(placed.length, copyMs);
+      }
+    }
+    // Copies that hold the main thread are paid for by the size of the
+    // canvas they read: from here on it is sized for each flush.
+    fitChooser.copyTook(copyMs);
+    setGlassCanvasFit(fitChooser.fit);
     addGlassStageTime("blit", glassNow() - startedAt);
   }
 
@@ -797,7 +884,10 @@ export function createGlassCompositor(
         let drawn = 0;
         try {
           for (const chunk of chunks) {
-            const size = sizer.next(chunk.width, chunk.height, glCanvas);
+            const size =
+              fitChooser.fit === "snug"
+                ? snugCanvasSize(chunk.width, chunk.height, MAX_SHARED_CANVAS_SIZE)
+                : sizer.next(chunk.width, chunk.height, glCanvas);
             if (glCanvas.width !== size.width || glCanvas.height !== size.height) {
               glCanvas.width = size.width;
               glCanvas.height = size.height;

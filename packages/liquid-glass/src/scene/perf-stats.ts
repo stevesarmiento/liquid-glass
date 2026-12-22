@@ -45,6 +45,10 @@ const stageTotals: Record<GlassStage, { ms: number; count: number }> = {
 };
 
 const compositorTotals = { flushes: 0, instances: 0 };
+/** How the shared compositor copies into the visible canvases (see render/blit-strategy.ts). */
+let blitStrategy: "direct" | "snapshot" = "direct";
+/** How big the shared compositor keeps its canvas (see render/blit-strategy.ts). */
+let canvasFit: "roomy" | "snug" = "roomy";
 
 const gpuTotals: { ms: number; samples: number; supported: boolean | null } = {
   ms: 0,
@@ -91,6 +95,16 @@ export function countCompositorFlush(instances: number): void {
 }
 
 /** Whether GPU timer queries are available on the glass context (null = not probed). */
+/** The shared compositor reports which way it copies into the visible canvases. */
+export function setGlassBlitStrategy(strategy: "direct" | "snapshot"): void {
+  blitStrategy = strategy;
+}
+
+/** The shared compositor reports how it sizes its canvas. */
+export function setGlassCanvasFit(fit: "roomy" | "snug"): void {
+  canvasFit = fit;
+}
+
 export function setGlassGpuTimingSupported(supported: boolean): void {
   gpuTotals.supported = supported;
 }
@@ -171,6 +185,20 @@ export interface GlassPerfSnapshot {
   /** Shared-compositor batching: flushes run, and instances drawn across them. */
   compositor: { flushes: number; instances: number };
   /**
+   * How the shared compositor copies its drawing into the visible canvases:
+   * "direct" from the GL canvas, or "snapshot" once it has measured direct
+   * copies to be slow in this browser (Firefox). A state, not a counter:
+   * `resetGlassPerfCounters` leaves it.
+   */
+  blitStrategy: "direct" | "snapshot";
+  /**
+   * How big the shared compositor keeps its canvas: "roomy" (sized for the
+   * largest recent flush), or "snug" (sized for each flush) once it has
+   * measured that copies hold the main thread in this browser (Firefox),
+   * where each copy costs the whole canvas. A state, like `blitStrategy`.
+   */
+  canvasFit: "roomy" | "snug";
+  /**
    * GPU execution time of compositor flushes, from timer queries. Opt-in
    * (`setGlassGpuTimingEnabled`) and only where the browser exposes
    * `EXT_disjoint_timer_query_webgl2`; `supported` is null until probed.
@@ -220,6 +248,8 @@ export function getGlassPerfSnapshot(): GlassPerfSnapshot {
       blit: { ...stageTotals.blit },
     },
     compositor: { ...compositorTotals },
+    blitStrategy,
+    canvasFit,
     gpu: { ...gpuTotals },
     webglContexts: {
       created: counters.webglContextsCreated,
