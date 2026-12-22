@@ -30,14 +30,19 @@ import { GLASS_VERTEX_SHADER_SOURCE, glassFragmentSource, type GlassProgramKind 
  * calls for next to nothing; what it charges for is in `GlassPassTarget`.)
  */
 
-const COMMON_UNIFORMS = [
+/** What every program reads: the scene, and where the pass draws. */
+const SCENE_UNIFORMS = [
   "u_scene",
-  "u_map",
   "u_sceneSize",
   "u_sceneUv",
   "u_viewportOrigin",
   "u_viewportSize",
   "u_outputRect",
+] as const;
+
+/** What the two displacement-map programs add. */
+const MAP_UNIFORMS = [
+  "u_map",
   "u_lensOrigin",
   "u_lensSize",
   "u_ratio",
@@ -76,13 +81,35 @@ const MERGED_UNIFORMS = [
   "u_shadowBlur",
 ] as const;
 
-/** Every uniform of the glass shader, across both kinds. */
-export type GlassUniformName =
-  | (typeof COMMON_UNIFORMS)[number]
-  | (typeof RECT_UNIFORMS)[number]
-  | (typeof MERGED_UNIFORMS)[number];
+/** The thumb program's own (see thumb.frag.glsl). */
+const THUMB_UNIFORMS = [
+  "u_box",
+  "u_corner",
+  "u_state",
+  "u_pinch",
+  "u_rim",
+  "u_face",
+  "u_lighting",
+  "u_shadow",
+  "u_edge",
+  "u_rest",
+] as const;
 
-const ALL_UNIFORMS: readonly GlassUniformName[] = [...COMMON_UNIFORMS, ...RECT_UNIFORMS, ...MERGED_UNIFORMS];
+/** Every uniform of the glass shaders, across all kinds. */
+export type GlassUniformName =
+  | (typeof SCENE_UNIFORMS)[number]
+  | (typeof MAP_UNIFORMS)[number]
+  | (typeof RECT_UNIFORMS)[number]
+  | (typeof MERGED_UNIFORMS)[number]
+  | (typeof THUMB_UNIFORMS)[number];
+
+const ALL_UNIFORMS: readonly GlassUniformName[] = [
+  ...SCENE_UNIFORMS,
+  ...MAP_UNIFORMS,
+  ...RECT_UNIFORMS,
+  ...MERGED_UNIFORMS,
+  ...THUMB_UNIFORMS,
+];
 
 /** Position of each uniform in a program's `locations` and (times four) `values`. */
 const SLOT = Object.fromEntries(ALL_UNIFORMS.map((name, index) => [name, index])) as Record<
@@ -92,7 +119,10 @@ const SLOT = Object.fromEntries(ALL_UNIFORMS.map((name, index) => [name, index])
 
 /** The uniforms the program of this kind declares (the others do not exist in it). */
 export function glassUniformNames(kind: GlassProgramKind): readonly GlassUniformName[] {
-  return kind === "merged" ? [...COMMON_UNIFORMS, ...MERGED_UNIFORMS] : [...COMMON_UNIFORMS, ...RECT_UNIFORMS];
+  if (kind === "thumb") return [...SCENE_UNIFORMS, ...THUMB_UNIFORMS];
+  return kind === "merged"
+    ? [...SCENE_UNIFORMS, ...MAP_UNIFORMS, ...MERGED_UNIFORMS]
+    : [...SCENE_UNIFORMS, ...MAP_UNIFORMS, ...RECT_UNIFORMS];
 }
 
 export interface GlassProgram {

@@ -401,6 +401,55 @@ node.destroy(); // removes the element, gives up the compositor registration
   `createGlassGrabMachine`, `glassTicker`); feed their output to
   `node.update({ lens })` and to the element's transform.
 
+### Thumb lens
+
+The thumb of a switch or a slider can be drawn by its own pass instead of a
+displacement map: a white thumb at rest that lifts into a clear lens while it
+is held, pinching what is under it (a switch) or bending it at the rim (a
+slider), inside a dark hairline over a ring of shadow.
+
+```ts
+import {
+  createGlassNode,
+  createGlassThumbSwitchMachine,
+  glassThumbLensRect,
+  glassThumbLook,
+  warmGlassThumb,
+} from "liquid-glass";
+
+warmGlassThumb(); // build the pass before the first press
+const look = glassThumbLook("switch", "light"); // every number of the look; change any
+const machine = createGlassThumbSwitchMachine(false);
+machine.layout({ width: 54, travel: 18, rtl: false });
+
+// A press, then every frame:
+machine.press(x, performance.now());
+const frame = machine.advance(dtSeconds, nowMs); // progress, stretch, offset, on, moving
+const rect = glassThumbLensRect({ width: 32, height: 20 }, frame, "switch", look);
+node.update({
+  lens: { width: rect.width, height: rect.height, radius: rect.height / 2 },
+  lensX: thumbX + frame.offset + rect.x,
+  lensY: thumbY + rect.y,
+  thumb: { kind: "switch", lift: frame.progress, alpha: frame.progress, look },
+});
+node.flush(); // draw in this frame rather than the next
+```
+
+- `thumb` on `createGlassNode` turns the node into that pass. The drawing
+  reaches past the lens's box (hairline, shadow), so nothing around the node
+  may clip it; `drawSource` draws the same scene wherever the lens is.
+- `glassThumbLook(kind, appearance)` gives the defaults for a light or a dark
+  surface; `resolveGlassThumbLook(kind, appearance, overrides)` lays your
+  numbers over them. `GlassThumbLook` documents each one.
+- `createGlassThumbSliderMachine()` is the slider's counterpart: the lens
+  squashes with its speed, wobbles when it stops, and stretches when it is
+  pulled past an end.
+- Without WebGL2 the same pixels are computed on the CPU.
+
+The drawing, the default numbers and the motion are ported from
+[unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (MIT); see
+`THIRD_PARTY_NOTICES.md`.
+
 ## Renderers
 
 The controller and `GlassNode` accept a `renderer` option: `"svg"`,

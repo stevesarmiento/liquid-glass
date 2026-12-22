@@ -44,10 +44,39 @@ describe("glassUniformNames", () => {
     expect(shared).toHaveLength(11);
     expect(rect.filter((name) => !merged.includes(name))).toEqual(["u_radius"]);
   });
+
+  it("gives the thumb program 16: the scene's 6, which it shares with the other two, and 10 of its own", () => {
+    const thumb = glassUniformNames("thumb");
+    expect(thumb).toHaveLength(16);
+    expect(new Set(thumb).size).toBe(16);
+    const scene = [
+      "u_scene",
+      "u_sceneSize",
+      "u_sceneUv",
+      "u_viewportOrigin",
+      "u_viewportSize",
+      "u_outputRect",
+    ];
+    for (const kind of ["rect", "merged"] as const) {
+      expect(thumb.filter((name) => glassUniformNames(kind).includes(name))).toEqual(scene);
+    }
+    expect(thumb.filter((name) => !scene.includes(name))).toEqual([
+      "u_box",
+      "u_corner",
+      "u_state",
+      "u_pinch",
+      "u_rim",
+      "u_face",
+      "u_lighting",
+      "u_shadow",
+      "u_edge",
+      "u_rest",
+    ]);
+  });
 });
 
 describe("createGlassProgram", () => {
-  it.each(["rect", "merged"] as const)("looks up exactly the uniforms of the %s kind", (kind) => {
+  it.each(["rect", "merged", "thumb"] as const)("looks up exactly the uniforms of the %s kind", (kind) => {
     const { gl } = createStubGl();
     const asked: string[] = [];
     const lookup = vi.spyOn(gl, "getUniformLocation").mockImplementation((_program, name) => {
@@ -237,6 +266,23 @@ describe("requestGlassProgram, where the browser cannot build in the background"
     const merged = requestGlassProgram(gl, set, "merged");
     expect(rect).not.toBe(merged);
     expect(programs.map((program) => program.kind)).toEqual(["rect", "merged"]);
+  });
+
+  it("builds the thumb program like the other two, from its own fragment shader", () => {
+    const { gl, set, programs } = makeSet(false);
+    const thumb = requestGlassProgram(gl, set, "thumb") as GlassProgram;
+    expect(thumb.kind).toBe("thumb");
+    expect(programs.map((program) => program.kind)).toEqual(["thumb"]);
+    expect(set.ready.thumb).toBe(thumb);
+    expect(set.ready.rect).toBeUndefined();
+    expect(requireGlassProgram(gl, set, "thumb")).toBe(thumb);
+    // The other two are still built when asked for.
+    requestGlassProgram(gl, set, "rect");
+    requestGlassProgram(gl, set, "merged");
+    expect(programs.map((program) => program.kind)).toEqual(["thumb", "rect", "merged"]);
+    // And all three are released together.
+    deleteGlassPrograms(gl, set);
+    expect(programs.map((program) => program.deleted)).toEqual([true, true, true]);
   });
 
   it("counts the build in the perf snapshot", () => {

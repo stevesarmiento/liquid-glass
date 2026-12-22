@@ -226,7 +226,8 @@ describe("snapshot copy", () => {
 
 describe("choosing by measurement", () => {
   it("with direct copies made to look slow: direct, two trials, then snapshots, every frame exact", async () => {
-    // A clock that jumps 3 ms for every copy read straight from a GL canvas.
+    // A clock that jumps 40 ms for every copy read straight from a GL canvas: far more than a
+    // snapshot costs, however busy the machine is with the other test files.
     let skew = 0;
     const realNow = performance.now.bind(performance);
     vi.spyOn(performance, "now").mockImplementation(() => realNow() + skew);
@@ -238,7 +239,7 @@ describe("choosing by measurement", () => {
     ) {
       const fromGl = args[0] instanceof OffscreenCanvas;
       if (fromGl || args[0] instanceof ImageBitmap) sources.push(fromGl ? "gl" : "snapshot");
-      if (fromGl) skew += 3;
+      if (fromGl) skew += 40;
       return (realDrawImage as (...a: unknown[]) => void).apply(this, args);
     });
 

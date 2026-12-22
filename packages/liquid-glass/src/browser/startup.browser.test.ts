@@ -434,7 +434,7 @@ describe(`startup (${parallel ? "programs build in the background" : "no paralle
       const reference = renderReference(input);
       const programs = countPrograms();
       const reads = countBlockingReads();
-      const shared = create(undefined, GLASS_PROGRAM_KINDS);
+      const shared = create(undefined, ["rect", "merged"]);
       if (parallel) expect(reads.count()).toBe(0);
       expect(await shared.whenReady()).toBe(true);
       expect(programs.count()).toBe(4);

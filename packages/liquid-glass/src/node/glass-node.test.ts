@@ -6,6 +6,7 @@ import { resolveGlassTint, withTintBackgroundAlpha } from "../render/tints";
 import { glassTicker } from "../motion/ticker";
 import { getGlassPerfSnapshot } from "../scene/perf-stats";
 import { resetGlassQualityForTests, setGlassQualityOverride } from "../scene/quality";
+import { glassThumbLook, type GlassThumbLens } from "../thumb/look";
 import { nodeSurfaceVariables, resolveNodeLens } from "./derive";
 import { createGlassNode, type GlassNodeHandle, type GlassNodeOptions } from "./glass-node";
 import type { GlassNodePaint } from "./painter";
@@ -971,4 +972,418 @@ describe("createGlassNode", () => {
       expect(rafCallbacks).toHaveLength(0);
     });
   });
+
+  describe("refracting", () => {
+    it("is true while the node has a canvas to refract into", () => {
+      const handle = create();
+      expect(handle.refracting).toBe(true);
+      expect(canvasOf(handle)).not.toBeNull();
+    });
+
+    it.each([
+      ["disabled", { disabled: true }],
+      ["with no source width", { sourceWidth: 0 }],
+      ["with no source height", { sourceHeight: 0 }],
+    ])("is false %s", (_name, options) => {
+      expect(create(options).refracting).toBe(false);
+    });
+
+    it("is false under reduced transparency and at quality level 3, and comes back", () => {
+      reduced = true;
+      expect(create().refracting).toBe(false);
+      node?.destroy();
+
+      reduced = false;
+      const handle = create();
+      expect(handle.refracting).toBe(true);
+      setGlassQualityOverride(3);
+      flushFrame();
+      expect(handle.refracting).toBe(false);
+      setGlassQualityOverride(null);
+      flushFrame();
+      expect(handle.refracting).toBe(true);
+    });
+
+    it("follows the node from draw to draw, not from update to update", () => {
+      const handle = create();
+      handle.update({ disabled: true });
+      // Still the canvas of the last draw, until the next one.
+      expect(handle.refracting).toBe(true);
+      flushFrame();
+      expect(handle.refracting).toBe(false);
+      handle.update({ disabled: false });
+      handle.flush();
+      expect(handle.refracting).toBe(true);
+    });
+
+    it("stays true on the CPU: it is about the canvas, not the GPU", () => {
+      const handle = create({ renderer: "canvas" });
+      expect(cpuPaints()).toHaveLength(1);
+      expect(handle.refracting).toBe(true);
+    });
+  });
+
+  describe("a thumb", () => {
+    const thumb: GlassThumbLens = { kind: "switch", lift: 0, alpha: 1, look: glassThumbLook("switch") };
+    const lifted = (lift: number): GlassThumbLens => ({ ...thumb, lift });
+
+    it("is handed to the painter with every draw", () => {
+      create({ thumb });
+      expect(webglPaints()).toHaveLength(1);
+      expect(lastWebgl().thumb).toBe(thumb);
+      expect(cpuPaints()).toHaveLength(0);
+    });
+
+    it("a node without one hands none on", () => {
+      create();
+      expect(lastWebgl().thumb).toBeUndefined();
+    });
+
+    it("hides the surface: a thumb is all drawn in the canvas", () => {
+      const handle = create({ thumb });
+      expect(surfaceOf(handle).style.display).toBe("none");
+      // The canvas is there, before the surface as ever.
+      expect(Array.from(handle.element.children, (child) => child.tagName)).toEqual(["CANVAS", "DIV"]);
+      expect(handle.refracting).toBe(true);
+    });
+
+    it("a node without one shows its surface", () => {
+      expect(surfaceOf(create()).style.display).toBe("");
+    });
+
+    it("shows the surface again when the thumb is taken away, and hides it when one is given", () => {
+      const handle = create({ thumb });
+      handle.update({ thumb: undefined });
+      flushFrame();
+      expect(surfaceOf(handle).style.display).toBe("");
+      expect(lastWebgl().thumb).toBeUndefined();
+      // Back to a lens: the scene key follows the lens again.
+      expect(lastWebgl().sceneKey).toBe("v:1|88,20|z:1");
+
+      handle.update({ thumb });
+      flushFrame();
+      expect(surfaceOf(handle).style.display).toBe("none");
+      expect(lastWebgl().thumb).toBe(thumb);
+      expect(webglPaints()).toHaveLength(3);
+    });
+
+    it("keeps the surface hidden where it cannot refract: nothing is drawn for a thumb then", () => {
+      const handle = create({ thumb, disabled: true });
+      expect(surfaceOf(handle).style.display).toBe("none");
+      expect(canvasOf(handle)).toBeNull();
+      expect(handle.refracting).toBe(false);
+      expect(webglPaints()).toHaveLength(0);
+    });
+
+    it("has a scene key that does not depend on where the lens is", () => {
+      create({ thumb, sourceZoom: 0.8 });
+      expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:0.8");
+    });
+
+    it("moving the lens over a versioned source redraws the lens with the same scene key: the source is not drawn again", () => {
+      const handle = create({ thumb });
+      const key = lastWebgl().sceneKey;
+      expect(key).toBe("v:1|0,0|z:1");
+
+      for (const [lensX, lensY] of [
+        [90, 20],
+        [120.5, 20],
+        [140, 23],
+      ]) {
+        handle.update({ lensX, lensY });
+        flushFrame();
+        expect(lastWebgl()).toMatchObject({ lensX, lensY, sceneKey: key });
+      }
+      expect(webglPaints()).toHaveLength(4);
+      // The node itself never calls the source: that is the painter's, by the key.
+      expect(drawSource).not.toHaveBeenCalled();
+    });
+
+    it("the scene key still follows the source's version and zoom", () => {
+      const handle = create({ thumb });
+      handle.update({ sourceVersion: 2 });
+      flushFrame();
+      expect(lastWebgl().sceneKey).toBe("v:2|0,0|z:1");
+      handle.update({ sourceZoom: 1.25 });
+      flushFrame();
+      expect(lastWebgl().sceneKey).toBe("v:2|0,0|z:1.25");
+      handle.update({ sourceVersion: "b" });
+      flushFrame();
+      expect(lastWebgl().sceneKey).toBe("v:b|0,0|z:1.25");
+    });
+
+    it("has no scene key without a source version, like any node", () => {
+      create({ thumb, sourceVersion: undefined });
+      expect(lastWebgl().sceneKey).toBeUndefined();
+    });
+
+    it("redraws when the thumb lifts, fades or changes its look", () => {
+      const handle = create({ thumb });
+
+      handle.update({ thumb: lifted(0.5) });
+      flushFrame();
+      expect(webglPaints()).toHaveLength(2);
+      expect(lastWebgl().thumb?.lift).toBe(0.5);
+
+      handle.update({ thumb: { ...lifted(0.5), alpha: 0.5 } });
+      flushFrame();
+      expect(webglPaints()).toHaveLength(3);
+
+      handle.update({ thumb: { ...lifted(0.5), alpha: 0.5, look: { ...thumb.look, veil: 0.3 } } });
+      flushFrame();
+      expect(webglPaints()).toHaveLength(4);
+      expect(lastWebgl().thumb?.look.veil).toBe(0.3);
+
+      handle.update({
+        thumb: { ...lifted(0.5), alpha: 0.5, kind: "slider", look: { ...thumb.look, veil: 0.3 } },
+      });
+      flushFrame();
+      expect(webglPaints()).toHaveLength(5);
+      expect(lastWebgl().thumb?.kind).toBe("slider");
+    });
+
+    it("does not redraw for a thumb that says the same thing in a new object", () => {
+      const handle = create({ thumb });
+      handle.update({ thumb: { ...thumb, look: { ...thumb.look } } });
+      flushFrame();
+      handle.update({ thumb: glassThumbLensCopy(thumb) });
+      flushFrame();
+      expect(webglPaints()).toHaveLength(1);
+    });
+
+    it("redraws when the lens grows, by the numbers it draws with", () => {
+      const handle = create({ thumb });
+
+      handle.update({ lens: { width: 66.5, height: 41.25, radius: 20 } });
+      flushFrame();
+      expect(webglPaints()).toHaveLength(2);
+      expect(lastWebgl().lens).toMatchObject({ width: 66.5, height: 41.25 });
+
+      handle.update({ lens: { width: 66.5, height: 41.25, radius: 18 } });
+      flushFrame();
+      expect(webglPaints()).toHaveLength(3);
+
+      // The same numbers again: nothing to draw.
+      handle.update({ lens: { width: 66.5, height: 41.25, radius: 18 } });
+      flushFrame();
+      expect(webglPaints()).toHaveLength(3);
+    });
+
+    it("does not redraw when only the lens's optics change: a thumb does not use them", () => {
+      const handle = create({ thumb });
+      handle.update({ lens: { width: 64, height: 40, radius: 20, scaleX: 70, blur: 3 } });
+      flushFrame();
+      expect(webglPaints()).toHaveLength(1);
+    });
+
+    it("never quantizes the lens while it grows: there is no map to save", () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+      const handle = create({ thumb });
+      const before = getGlassPerfSnapshot().maps;
+
+      for (const width of [70, 78, 83, 91]) {
+        handle.update({ lens: { width, height: 40, radius: 20 }, thumb: lifted(width / 100) });
+        flushFrame();
+        vi.advanceTimersByTime(16);
+        expect(lastWebgl().lens.width).toBe(width);
+        expect(lastWebgl().mapLens).toBe(lastWebgl().lens);
+      }
+      expect(webglPaints()).toHaveLength(5);
+      // No hold, and no settle waiting to redraw.
+      expect(getGlassPerfSnapshot().maps.transientHolds).toBe(before.transientHolds);
+      expect(vi.getTimerCount()).toBe(0);
+      vi.advanceTimersByTime(1000);
+      flushFrame();
+      expect(webglPaints()).toHaveLength(5);
+    });
+
+    it("takes the draw to the CPU with the thumb when the GPU cannot draw", () => {
+      const first = createGlassNode({ ...BASE, thumb });
+      node = first;
+      painter().webglOk = false;
+      first.update({ thumb: lifted(1) });
+      flushFrame();
+
+      expect(cpuPaints()).toHaveLength(1);
+      expect(cpuPaints()[0][1].thumb?.lift).toBe(1);
+      expect(cpuPaints()[0][1].sceneKey).toBe("v:1|0,0|z:1");
+      expect(surfaceOf(first).style.display).toBe("none");
+    });
+
+    it('draws on the CPU alone with renderer "canvas"', () => {
+      create({ thumb, renderer: "canvas" });
+      expect(webglPaints()).toHaveLength(0);
+      expect(cpuPaints()).toHaveLength(1);
+      expect(cpuPaints()[0][1].thumb).toBe(thumb);
+    });
+  });
+
+  describe("flush()", () => {
+    it("draws at once what update() queued for the next frame, with the latest state", () => {
+      const handle = create();
+      handle.update({ lensX: 90 });
+      handle.update({ lensX: 95, lensY: 22 });
+      expect(webglPaints()).toHaveLength(1);
+
+      handle.flush();
+
+      expect(webglPaints()).toHaveLength(2);
+      expect(lastWebgl()).toMatchObject({ lensX: 95, lensY: 22 });
+    });
+
+    it("leaves nothing for the frame that was asked for", () => {
+      const handle = create();
+      const waiting = glassTicker.size;
+      handle.update({ lensX: 90 });
+      expect(glassTicker.size).toBe(waiting + 1);
+      handle.flush();
+      // The draw it had asked the frame loop for is called off, not left to find nothing to do.
+      expect(glassTicker.size).toBe(waiting);
+
+      flushFrame();
+      flushFrame();
+
+      expect(webglPaints()).toHaveLength(2);
+      expect(rafCallbacks).toHaveLength(0);
+    });
+
+    it("draws what invalidate() queued", () => {
+      const handle = create();
+      handle.invalidate();
+      handle.flush();
+      expect(webglPaints()).toHaveLength(2);
+      // Once: the draw is no longer owed.
+      handle.flush();
+      flushFrame();
+      expect(webglPaints()).toHaveLength(2);
+    });
+
+    it("does nothing when nothing is queued", () => {
+      const handle = create();
+      const lookups = fakes.engineLookups;
+
+      handle.flush();
+      handle.flush();
+
+      expect(webglPaints()).toHaveLength(1);
+      expect(rafCallbacks).toHaveLength(0);
+      expect(fakes.engineLookups).toBe(lookups);
+    });
+
+    it("does not render when nothing is queued, even if a draw is owed", () => {
+      const handle = create();
+      fakes.gates[0].set(false);
+      handle.update({ lensX: 90 });
+      // Held: the node is out of view.
+      flushFrame();
+      // Back in view, but nobody told the node, so it has no frame queued.
+      fakes.gates[0].active = true;
+
+      handle.flush();
+      expect(webglPaints()).toHaveLength(1);
+
+      // The next thing that queues a draw brings it.
+      handle.update({});
+      handle.flush();
+      expect(webglPaints()).toHaveLength(2);
+      expect(lastWebgl().lensX).toBe(90);
+    });
+
+    it("lets the next update queue a frame again", () => {
+      const handle = create();
+      handle.update({ lensX: 90 });
+      handle.flush();
+      flushFrame();
+
+      handle.update({ lensX: 95 });
+      expect(webglPaints()).toHaveLength(2);
+      expect(rafCallbacks).toHaveLength(1);
+      flushFrame();
+      expect(webglPaints()).toHaveLength(3);
+      expect(lastWebgl().lensX).toBe(95);
+    });
+
+    it("can be used every frame: update, flush, update, flush", () => {
+      const thumb: GlassThumbLens = { kind: "slider", lift: 0, alpha: 1, look: glassThumbLook("slider") };
+      const handle = create({ thumb });
+      for (let frame = 1; frame <= 5; frame += 1) {
+        handle.update({ lensX: 88 + frame, thumb: { ...thumb, lift: frame / 5 } });
+        handle.flush();
+        expect(webglPaints()).toHaveLength(1 + frame);
+        expect(lastWebgl().lensX).toBe(88 + frame);
+        expect(lastWebgl().thumb?.lift).toBe(frame / 5);
+        // The scene is the same throughout.
+        expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:1");
+      }
+      flushFrame();
+      expect(webglPaints()).toHaveLength(6);
+    });
+
+    it("still skips a draw whose inputs did not change", () => {
+      const handle = create();
+      handle.update({ lensX: 88 });
+      handle.flush();
+      expect(webglPaints()).toHaveLength(1);
+    });
+
+    it("still holds the draw of a node that is out of view, and draws it on the way back", () => {
+      const handle = create();
+      fakes.gates[0].set(false);
+      handle.update({ lensX: 90 });
+      handle.flush();
+      expect(webglPaints()).toHaveLength(1);
+
+      fakes.gates[0].set(true);
+      handle.flush();
+      expect(webglPaints()).toHaveLength(2);
+      expect(lastWebgl().lensX).toBe(90);
+    });
+
+    it("restyles the surface in the same call", () => {
+      const handle = create();
+      handle.update({ tint: "aqua", disabled: true });
+      handle.flush();
+      expect(surfaceOf(handle).style.getPropertyValue("--lg-glass-bg")).toBe(
+        resolveGlassTint("aqua").background,
+      );
+      expect(canvasOf(handle)).toBeNull();
+    });
+
+    it("has nothing to do where there are no animation frames: updates draw as they come", () => {
+      vi.stubGlobal("requestAnimationFrame", undefined);
+      const handle = create();
+      handle.update({ lensX: 90 });
+      expect(webglPaints()).toHaveLength(2);
+      handle.flush();
+      expect(webglPaints()).toHaveLength(2);
+    });
+
+    it("does nothing after destroy, even with a draw that was queued", () => {
+      const handle = create();
+      handle.update({ lensX: 90 });
+      handle.destroy();
+
+      expect(() => handle.flush()).not.toThrow();
+      flushFrame();
+
+      expect(webglPaints()).toHaveLength(1);
+      expect(painter().release).toHaveBeenCalledTimes(1);
+      expect(rafCallbacks).toHaveLength(0);
+    });
+
+    it("draws on the CPU when the compositor has failed and its redraw is still queued", () => {
+      const handle = create();
+      painter().onFallback();
+      expect(cpuPaints()).toHaveLength(0);
+      handle.flush();
+      expect(cpuPaints()).toHaveLength(1);
+      flushFrame();
+      expect(cpuPaints()).toHaveLength(1);
+    });
+  });
 });
+
+/** The same thumb, rebuilt from its JSON: equal in every number, shared in none. */
+function glassThumbLensCopy(thumb: GlassThumbLens): GlassThumbLens {
+  return JSON.parse(JSON.stringify(thumb)) as GlassThumbLens;
+}

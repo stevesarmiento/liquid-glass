@@ -1,7 +1,11 @@
 import type { LiquidGlassEngine, ResolvedLensParams } from "../engine/types";
 import { getSharedGlassCompositor, type GlassCompositorInstance } from "../render/compositor";
 import { renderLocalGlassCanvas, type GlassCanvasSource } from "../render/cpu/local-canvas";
-import { buildLocalGlassDrawInput } from "../render/webgl/local";
+import { countGlassDraw } from "../scene/perf-stats";
+import { buildLocalGlassDrawInput, type LocalGlassDrawBuild } from "../render/webgl/local";
+import { renderThumbCanvas } from "../thumb/cpu";
+import { thumbViewport } from "../thumb/geometry";
+import type { GlassThumbLens } from "../thumb/look";
 
 /** One draw of a glass node: the source scene and the lens over it. */
 export interface GlassNodePaint {
@@ -18,6 +22,38 @@ export interface GlassNodePaint {
   /** See `nodeSceneKey`. */
   sceneKey?: string;
   sourceZoom: number;
+  /** Draw the lifted thumb of a switch or a slider instead of a displacement lens. */
+  thumb?: GlassThumbLens;
+}
+
+/**
+ * Canvases last placed for a thumb. Kept here rather than read back from the
+ * style: a browser reads a radius of "0" back as "0px".
+ */
+const placedForThumb = new WeakSet<HTMLCanvasElement>();
+
+/** Puts a canvas that was placed for a thumb back on the lens, for a draw that covers the lens exactly. */
+function unplaceThumb(canvas: HTMLCanvasElement): void {
+  if (!placedForThumb.delete(canvas)) return;
+  canvas.style.left = "";
+  canvas.style.top = "";
+  canvas.style.borderRadius = "";
+}
+
+/**
+ * Sizes the visible canvas, and places it where the draw starts: on the
+ * lens for a displacement lens, past it for a thumb (whose hairline and
+ * shadow lie outside the lens, and must not be clipped to its corners).
+ */
+function placeCanvas(canvas: HTMLCanvasElement, build: LocalGlassDrawBuild, thumb: boolean): void {
+  canvas.style.width = `${build.cssWidth}px`;
+  canvas.style.height = `${build.cssHeight}px`;
+  if (thumb) {
+    canvas.style.left = `${build.cssLeft}px`;
+    canvas.style.top = `${build.cssTop}px`;
+    canvas.style.borderRadius = "0";
+    placedForThumb.add(canvas);
+  } else unplaceThumb(canvas);
 }
 
 /**
@@ -54,6 +90,9 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
     sceneCanvas: HTMLCanvasElement;
   } | null = null;
 
+  /** The scene a thumb is shaded from on the CPU; made when first needed. */
+  let cpuScene: HTMLCanvasElement | null = null;
+
   function release(): void {
     entry?.instance.destroy();
     entry = null;
@@ -82,10 +121,10 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
         source: paint.source,
         sceneKey: paint.sceneKey,
         sourceZoom: paint.sourceZoom,
+        thumb: paint.thumb,
       });
       if (build !== null && entry.instance.update(build.input)) {
-        canvas.style.width = `${build.cssWidth}px`;
-        canvas.style.height = `${build.cssHeight}px`;
+        placeCanvas(canvas, build, paint.thumb !== undefined);
         return true;
       }
       // The compositor could not render (no 2D scratch context, lost or
@@ -96,6 +135,45 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
     paintCpu(canvas, paint) {
       // Release any compositor registration left over from the GPU path.
       release();
+      if (paint.thumb) {
+        // The same scene the GPU path reads, shaded pixel by pixel.
+        cpuScene ??= document.createElement("canvas");
+        const build = buildLocalGlassDrawInput({
+          sceneCanvas: cpuScene,
+          lens: paint.lens,
+          sourceWidth: paint.sourceWidth,
+          sourceHeight: paint.sourceHeight,
+          lensX: paint.lensX,
+          lensY: paint.lensY,
+          source: paint.source,
+          sceneKey: paint.sceneKey,
+          sourceZoom: paint.sourceZoom,
+          thumb: paint.thumb,
+        });
+        if (!build) return;
+        const { geometry, pixelRatio = 1 } = build.input;
+        const drawn = renderThumbCanvas({
+          canvas,
+          scene: cpuScene,
+          sceneWidth: paint.sourceWidth,
+          sceneHeight: paint.sourceHeight,
+          shape: {
+            cx: geometry.left + geometry.width / 2,
+            cy: geometry.top + geometry.height / 2,
+            hx: geometry.width / 2,
+            hy: geometry.height / 2,
+            radius: geometry.radius,
+          },
+          lens: paint.thumb,
+          viewport: thumbViewport(geometry, paint.thumb.look, pixelRatio),
+        });
+        if (drawn) {
+          placeCanvas(canvas, build, true);
+          countGlassDraw("canvas");
+        }
+        return;
+      }
+      unplaceThumb(canvas);
       renderLocalGlassCanvas({
         canvas,
         engine: paint.engine,

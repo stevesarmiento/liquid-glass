@@ -1,4 +1,5 @@
 import type { DisplacementMap, LensParams } from "../engine/types";
+import type { GlassThumbLens } from "../thumb/look";
 
 /**
  * The render contract: everything a caller hands the GPU side to draw one
@@ -163,4 +164,19 @@ export interface WebglGlassDrawInput {
    * channel. Defaults to the engine's MERGED_ALPHA_DISTANCE_RANGE.
    */
   alphaDistRange?: number;
+  /**
+   * Draws the lifted thumb of a switch or a slider instead (see
+   * `src/thumb/`): `geometry` is the lens, and `viewport` usually reaches
+   * past it for the hairline and the shadow (`thumbBleed`). The displacement
+   * map, the lens optics and the mask mode are not used; pass
+   * `NEUTRAL_DISPLACEMENT_MAP` and a lens with no blur.
+   */
+  thumb?: GlassThumbLens;
 }
+
+/** A map that displaces nothing, for draws that do not read one. */
+export const NEUTRAL_DISPLACEMENT_MAP: DisplacementMap = {
+  width: 1,
+  height: 1,
+  rgba: new Uint8ClampedArray([128, 128, 128, 255]),
+};

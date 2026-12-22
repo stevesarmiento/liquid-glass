@@ -6,9 +6,13 @@ import { glassUniformNames } from "./glass-programs";
 import {
   GLASS_PROGRAM_KINDS,
   GLASS_VERTEX_SHADER_SOURCE,
+  drawProgramKind,
   glassFragmentSource,
   glassProgramKind,
 } from "./shaders";
+
+/** The two programs that bend the scene through a displacement map. */
+const MAP_KINDS = ["rect", "merged"] as const;
 
 describe("the test preprocessor", () => {
   it("keeps the branch a flag selects, and drops the directives", () => {
@@ -47,7 +51,28 @@ describe("glassProgramKind", () => {
   });
 
   it("covers every kind", () => {
-    expect([...GLASS_PROGRAM_KINDS].sort()).toEqual(["merged", "rect"]);
+    expect([...GLASS_PROGRAM_KINDS].sort()).toEqual(["merged", "rect", "thumb"]);
+  });
+
+  it("never answers with the thumb program: a mask mode does not say a draw is a thumb", () => {
+    for (const mode of ["map", "rect", undefined] as const) expect(glassProgramKind(mode)).not.toBe("thumb");
+  });
+});
+
+describe("drawProgramKind", () => {
+  it("goes by the mask mode of a draw that carries no thumb", () => {
+    expect(drawProgramKind({})).toBe("rect");
+    expect(drawProgramKind({ maskMode: "rect" })).toBe("rect");
+    expect(drawProgramKind({ maskMode: "map" })).toBe("merged");
+    expect(drawProgramKind({ maskMode: "map", thumb: undefined })).toBe("merged");
+    expect(drawProgramKind({ thumb: null })).toBe("rect");
+  });
+
+  it("is the thumb program for a draw that carries a thumb, whatever its mask mode", () => {
+    const thumb = { kind: "switch", lift: 0, alpha: 0 };
+    expect(drawProgramKind({ thumb })).toBe("thumb");
+    expect(drawProgramKind({ maskMode: "rect", thumb })).toBe("thumb");
+    expect(drawProgramKind({ maskMode: "map", thumb })).toBe("thumb");
   });
 });
 
@@ -56,6 +81,8 @@ describe("glass shader sources", () => {
     expect(GLASS_VERTEX_SHADER_SOURCE.startsWith("#version 300 es\n#line 1\n")).toBe(true);
     expect(glassFragmentSource("rect").startsWith("#version 300 es\n#define MERGED 0\n#line 1\n")).toBe(true);
     expect(glassFragmentSource("merged").startsWith("#version 300 es\n#define MERGED 1\n#line 1\n")).toBe(true);
+    // The thumb program is a file of its own: no flag.
+    expect(glassFragmentSource("thumb").startsWith("#version 300 es\n#line 1\n")).toBe(true);
     expect(BLUR_FRAGMENT_SHADER_SOURCE.startsWith("#version 300 es\n")).toBe(true);
     expect(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE.startsWith("#version 300 es\n")).toBe(true);
   });
@@ -68,7 +95,14 @@ describe("glass shader sources", () => {
   });
 
   it("hand back the same string every time (it is the program's identity in caches)", () => {
-    expect(glassFragmentSource("rect")).toBe(glassFragmentSource("rect"));
+    for (const kind of GLASS_PROGRAM_KINDS) expect(glassFragmentSource(kind)).toBe(glassFragmentSource(kind));
+  });
+
+  it("are three different programs", () => {
+    const sources = GLASS_PROGRAM_KINDS.map((kind) => glassFragmentSource(kind));
+    expect(new Set(sources).size).toBe(3);
+    // The thumb program is not the glass file with another flag.
+    expect(glassFragmentSource("thumb")).not.toContain("MERGED");
   });
 
   it.each(GLASS_PROGRAM_KINDS)("the %s program declares exactly the uniforms the renderer sets for it", (kind) => {
@@ -116,7 +150,7 @@ describe("glass shader sources", () => {
     for (const kind of GLASS_PROGRAM_KINDS) expect(glassFragmentSource(kind)).not.toContain("u_maskMode");
   });
 
-  it.each(GLASS_PROGRAM_KINDS)("the %s program keeps the specular and chroma math of the CPU path", (kind) => {
+  it.each(MAP_KINDS)("the %s program keeps the specular and chroma math of the CPU path", (kind) => {
     const effective = preprocess(glassFragmentSource(kind));
     // Specular math matches render-utils specularAlpha.
     expect(effective).toContain("min(0.52, spec * 0.52)");
@@ -126,7 +160,7 @@ describe("glass shader sources", () => {
     expect(effective).toContain("displacement * u_chromaScale.b)).b;");
   });
 
-  it.each(GLASS_PROGRAM_KINDS)("the %s program reads the scene once when the three chroma scales are equal", (kind) => {
+  it.each(MAP_KINDS)("the %s program reads the scene once when the three chroma scales are equal", (kind) => {
     const effective = preprocess(glassFragmentSource(kind));
     const start = effective.indexOf("if (u_chromaScale.r == u_chromaScale.b) {");
     expect(start).toBeGreaterThan(-1);
@@ -141,7 +175,7 @@ describe("glass shader sources", () => {
     expect(effective.match(/texture\(u_scene,/g)).toHaveLength(4);
   });
 
-  it.each(GLASS_PROGRAM_KINDS)("every scene read of the %s program goes through the blur stage's mapping", (kind) => {
+  it.each(MAP_KINDS)("every scene read of the %s program goes through the blur stage's mapping", (kind) => {
     const effective = preprocess(glassFragmentSource(kind));
     const reads = effective.match(/texture\(u_scene,[^;]*;/g) ?? [];
     expect(reads).toHaveLength(4);
@@ -153,5 +187,68 @@ describe("glass shader sources", () => {
     const effective = preprocess(glassFragmentSource(kind));
     expect(effective).toContain("vec2 uv = (gl_FragCoord.xy - u_outputRect.xy) / u_outputRect.zw;");
     expect(effective).not.toContain("v_uv");
+  });
+
+  describe("the thumb program", () => {
+    const thumb = preprocess(glassFragmentSource("thumb"));
+
+    it("declares the scene's uniforms and its own, and none of the displacement map's", () => {
+      const declared = declaredUniforms(thumb);
+      expect(declared).toEqual([
+        "u_scene",
+        "u_sceneSize",
+        "u_sceneUv",
+        "u_viewportOrigin",
+        "u_viewportSize",
+        "u_outputRect",
+        "u_box",
+        "u_corner",
+        "u_state",
+        "u_pinch",
+        "u_rim",
+        "u_face",
+        "u_lighting",
+        "u_shadow",
+        "u_edge",
+        "u_rest",
+      ]);
+      expect(glassUniformNames("thumb")).toEqual(declared);
+      for (const name of ["u_map", "u_lensOrigin", "u_lensSize", "u_ratio", "u_chromaScale", "u_radius"]) {
+        expect(thumb, name).not.toContain(name);
+      }
+    });
+
+    it("shares the scene's uniforms with the map programs, and nothing else", () => {
+      const scene = glassUniformNames("thumb").slice(0, 6);
+      for (const kind of MAP_KINDS) {
+        const names = glassUniformNames(kind);
+        expect(names.slice(0, 6)).toEqual(scene);
+        expect(names.filter((name) => glassUniformNames("thumb").includes(name))).toEqual(scene);
+      }
+    });
+
+    it("reads the scene in one place, unblurred, through the same mapping as the blur stage", () => {
+      // One sampling function: every tap of the face, the rim and the fringe goes through it.
+      expect(thumb.match(/texture(Lod)?\(u_scene,/g)).toHaveLength(1);
+      expect(thumb).toContain(
+        "vec2 uv = clamp(cssPos / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw;",
+      );
+      // The base level, whatever the texture holds: nothing here softens the scene.
+      expect(thumb).toContain("return textureLod(u_scene, uv, 0.0).rgb;");
+    });
+
+    it("writes premultiplied colour", () => {
+      expect(thumb).toContain("out vec4 o_color;");
+      expect(thumb).toContain("o_color = composeThumb(cssPos);");
+    });
+
+    it("keeps the notice of where it was ported from", () => {
+      const source = glassFragmentSource("thumb");
+      expect(source).toContain("Ported from unzoid/liquid-glass");
+      expect(source).toContain("MIT");
+      expect(source).toContain("2026 Glass HQ");
+      expect(source).toContain("2026 unzoid");
+      expect(source).toContain("THIRD_PARTY_NOTICES.md");
+    });
   });
 });

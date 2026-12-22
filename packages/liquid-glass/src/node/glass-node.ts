@@ -14,6 +14,7 @@ import {
   type GlassTintInput,
   type GlassTintName,
 } from "../render/tints";
+import type { GlassThumbLens } from "../thumb/look";
 import { ensureLiquidGlassStyles } from "../react/inject-styles";
 import { glassTokens } from "../react/tokens";
 import { countMapSettleRebuild, countMapTransientHold } from "../scene/perf-stats";
@@ -29,6 +30,8 @@ import {
 } from "./transient-lens";
 
 const REDUCED_TRANSPARENCY_QUERY = "(prefers-reduced-transparency: reduce)";
+/** Where `useWebgl` sits in the list of what a draw depends on. */
+const USES_WEBGL = 9;
 
 export interface GlassNodeOptions {
   lens?: Partial<LensParams>;
@@ -90,6 +93,16 @@ export interface GlassNodeOptions {
   resizeSettleMs?: number;
   /** Show the surface only. */
   disabled?: boolean;
+  /**
+   * Draw the lifted thumb of a switch or a slider instead of a displacement
+   * lens (see `glassThumbLook`). `lens` then only gives the lens's box and
+   * radius, which may be fractions of a pixel; the drawing reaches past the
+   * box for the hairline and the shadow, so nothing around the node may clip
+   * it. The surface is not shown, and `drawSource` must draw the same scene
+   * wherever the lens is: with a `sourceVersion`, moving the lens does not
+   * redraw it.
+   */
+  thumb?: GlassThumbLens;
 }
 
 export interface GlassNodeHandle {
@@ -105,6 +118,19 @@ export interface GlassNodeHandle {
   update(next: Partial<GlassNodeOptions>): void;
   /** Redraws although no option changed: the source would draw something new. */
   invalidate(): void;
+  /**
+   * Draws now what `update` or `invalidate` left for the next frame. For a
+   * caller that is itself in the frame loop's draw pass, so the glass is not
+   * a frame behind the styles it writes there. Does nothing when no draw is
+   * waiting.
+   */
+  flush(): void;
+  /**
+   * Whether the node draws its glass right now. False while it is disabled,
+   * has nothing to draw from, or shows the surface only because the user
+   * prefers reduced transparency or the quality governor stepped down.
+   */
+  readonly refracting: boolean;
   /** Removes the element and gives up everything the node holds. */
   destroy(): void;
 }
@@ -202,6 +228,9 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
 
   return {
     element: root,
+    get refracting() {
+      return canvas !== null;
+    },
     // Both do nothing once destroyed: `schedule` is where that is checked.
     update(next) {
       state = { ...state, ...next };
@@ -210,6 +239,12 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
     invalidate() {
       dirty = true;
       schedule();
+    },
+    flush() {
+      if (destroyed || !cancelRender) return;
+      cancelRender();
+      cancelRender = null;
+      render();
     },
     destroy() {
       if (destroyed) return;
@@ -355,6 +390,7 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
       pauseOffscreen = true,
       resizeSettleMs = DEFAULT_RESIZE_SETTLE_MS,
       disabled = false,
+      thumb,
     } = state;
 
     const qualityLevel = adaptiveQuality ? getGlassQualityLevel() : 0;
@@ -363,7 +399,8 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
     const reduced = (respectReducedTransparency && reducedTransparency) || qualityLevel >= 3;
     const engine = resolveEngine(engineMode);
     const lens = resolveLens(qualityLevel);
-    const mapLens = resolveMapLens(lens, resizeSettleMs);
+    // No map for a thumb, so nothing to quantize while its lens grows.
+    const mapLens = thumb ? lens : resolveMapLens(lens, resizeSettleMs);
     const baseTint = resolveTint();
     const tint = reduced ? withTintBackgroundAlpha(baseTint, 0.85) : baseTint;
     const canRender = !disabled && !reduced && sourceWidth > 0 && sourceHeight > 0;
@@ -387,6 +424,8 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
       setSurfaceStyle(name, String(value));
     }
     setSurfaceStyle("border-radius", `${lens.radius}px`);
+    // A thumb is all drawn in the canvas: it has no surface of its own.
+    setSurfaceStyle("display", thumb ? "none" : "");
 
     syncGate(pauseOffscreen);
 
@@ -411,10 +450,13 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
     // Everything the pixels depend on. The source counts by its version when
     // it has one, by its identity otherwise. The lens is covered by the map
     // lens, which is a new object whenever the lens is.
+    const thumbKey = thumb ? JSON.stringify(thumb) : "";
     const inputs: readonly unknown[] = [
       sourceVersion !== undefined ? sourceVersion : drawSource,
       engine,
-      mapLens,
+      // A thumb's lens changes size every frame of its lift: go by the
+      // numbers it draws with, not by the quantized map lens.
+      thumb ? `${lens.width}|${lens.height}|${lens.radius}` : mapLens,
       lensX,
       lensY,
       sourceWidth,
@@ -422,6 +464,7 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
       sourceZoom,
       readyVersion,
       useWebgl,
+      thumbKey,
     ];
     if (!dirty && drawn && inputs.every((value, index) => Object.is(value, drawn?.[index]))) return;
     // Gated: the canvas keeps its last frame. Coming back into view always
@@ -439,14 +482,18 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
       lensX,
       lensY,
       source: drawSource,
-      sceneKey: nodeSceneKey(sourceVersion, lensX, lensY, sourceZoom),
+      // A thumb's scene does not depend on where the lens is.
+      sceneKey: thumb
+        ? nodeSceneKey(sourceVersion, 0, 0, sourceZoom)
+        : nodeSceneKey(sourceVersion, lensX, lensY, sourceZoom),
       sourceZoom,
+      thumb,
     };
     if (useWebgl) {
       if (painter.paintWebgl(canvas, paint)) return;
       // No GPU for this node from here on; the same canvas takes the CPU draw.
       webglFailed = true;
-      drawn = [...inputs.slice(0, -1), false];
+      drawn = inputs.map((value, index) => (index === USES_WEBGL ? false : value));
     }
     painter.paintCpu(canvas, paint);
   }

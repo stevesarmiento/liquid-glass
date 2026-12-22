@@ -40,8 +40,10 @@ import {
   type GlassPrograms,
 } from "./glass-programs";
 import { beginProgramBuild, pollUntil } from "./programs";
+import { THUMB_REST_RIM } from "../../thumb/look";
 import {
   GLASS_VERTEX_SHADER_SOURCE,
+  drawProgramKind,
   glassFragmentSource,
   glassProgramKind,
   type GlassProgramKind,
@@ -346,7 +348,7 @@ export function createWebglGlassRenderer(
       const r = resources;
       // Likewise for this draw's glass program, if nothing built it yet.
       try {
-        requireGlassProgram(gl, r.glass, glassProgramKind(input.maskMode));
+        requireGlassProgram(gl, r.glass, drawProgramKind(input));
       } catch {
         fail();
         return;
@@ -367,8 +369,8 @@ export function createWebglGlassRenderer(
         canvas.height = outH;
       }
 
-      // Match the CPU path: blur radius in device pixels.
-      const blurRadiusPx = Math.round(Math.max(0, input.lens.blur) * pixelRatio);
+      // Match the CPU path: blur radius in device pixels. A thumb reads the scene sharp.
+      const blurRadiusPx = input.thumb ? 0 : Math.round(Math.max(0, input.lens.blur) * pixelRatio);
       const key = {
         sceneKey: input.sceneKey ?? null,
         sceneWidth: sceneW,
@@ -382,7 +384,7 @@ export function createWebglGlassRenderer(
         r.scene.key = key;
       }
 
-      if (r.uploadedMap !== input.map) {
+      if (!input.thumb && r.uploadedMap !== input.map) {
         uploadMapTexture(gl, r.mapTexture, input.map);
         r.uploadedMap = input.map;
       }
@@ -640,8 +642,61 @@ export function drawGlassPass(
   const startedAt = glassNow();
   const originX = target.originX ?? 0;
   const originY = target.originY ?? 0;
-  const lens = input.lens;
   const geometry = input.geometry;
+  const radius = Math.max(0, Math.min(geometry.radius, geometry.width / 2, geometry.height / 2));
+  // Waits for the program if nothing built it yet; callers that must not
+  // wait ask `requestGlassProgram` first.
+  const p = requireGlassProgram(gl, r.glass, drawProgramKind(input));
+
+  if (!target.canvasBound) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(originX, originY, outW, outH);
+  gl.disable(gl.BLEND);
+  gl.useProgram(p.program);
+  gl.bindVertexArray(r.vao);
+
+  gl.activeTexture(gl.TEXTURE0);
+  const scene = target.scene ?? r.scene;
+  gl.bindTexture(gl.TEXTURE_2D, scene.texture);
+
+  // Every uniform goes through a setter that skips the GL call when the
+  // program already holds the value (see glass-programs.ts).
+  setUniform1i(gl, p, "u_scene", 0);
+  setUniform2f(gl, p, "u_sceneSize", Math.max(1e-6, input.sceneWidth), Math.max(1e-6, input.sceneHeight));
+  setUniform4f(gl, p, "u_sceneUv", scene.uvScale[0], scene.uvScale[1], scene.uvOffset[0], scene.uvOffset[1]);
+  setUniform2f(gl, p, "u_viewportOrigin", viewport.left, viewport.top);
+  setUniform2f(gl, p, "u_viewportSize", viewport.width, viewport.height);
+  setUniform4f(gl, p, "u_outputRect", originX, originY, outW, outH);
+
+  if (p.kind === "thumb" && input.thumb) {
+    const thumb = input.thumb;
+    const look = thumb.look;
+    const halfW = geometry.width / 2;
+    const halfH = geometry.height / 2;
+    setUniform4f(gl, p, "u_box", geometry.left + halfW, geometry.top + halfH, halfW, halfH);
+    // CSS px per output pixel: the width of the anti-aliasing ramp.
+    setUniform3f(gl, p, "u_corner", radius, look.smoothing, viewport.width / outW);
+    setUniform4f(gl, p, "u_state", thumb.lift, thumb.alpha, thumb.kind === "switch" ? 1 : 0, look.dark);
+    setUniform4f(gl, p, "u_pinch", look.pinchX, look.pinchY, look.squeeze, look.enter);
+    setUniform4f(gl, p, "u_rim", look.rimBand, look.rimBend, look.dispersion, look.reflect);
+    setUniform4f(gl, p, "u_face", look.veil, look.vivid, look.shoulderShade, look.endShade);
+    setUniform4f(gl, p, "u_lighting", look.shine, look.sheen, look.hairline, look.hairlineCap);
+    setUniform4f(gl, p, "u_shadow", look.shadow, look.shadowOffset, look.shadowBlur, look.shadowWidth);
+    setUniform2f(gl, p, "u_edge", look.hairlineWidth, look.rimShade);
+    setUniform4f(
+      gl,
+      p,
+      "u_rest",
+      THUMB_REST_RIM.bezel,
+      THUMB_REST_RIM.pull,
+      THUMB_REST_RIM.falloff,
+      THUMB_REST_RIM.dispersion,
+    );
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    addGlassStageTime("glass", glassNow() - startedAt);
+    return;
+  }
+
+  const lens = input.lens;
   const strength = input.strength ?? CANVAS_STRENGTH;
   // No-fold guard (see engine/map-slope.ts): soft-limit the effective scales
   // so the map's measured slope never folds the backdrop. Memoized by map
@@ -654,32 +709,10 @@ export function drawGlassPass(
   const baseScale = rawBaseScale * strength;
   const ratioX = rawBaseScale > 0 ? clamped.scaleX / rawBaseScale : 0;
   const ratioY = rawBaseScale > 0 ? clamped.scaleY / rawBaseScale : 0;
-  const radius = Math.max(0, Math.min(geometry.radius, geometry.width / 2, geometry.height / 2));
-  // Waits for the program if nothing built it yet; callers that must not
-  // wait ask `requestGlassProgram` first.
-  const p = requireGlassProgram(gl, r.glass, glassProgramKind(input.maskMode));
 
-  if (!target.canvasBound) gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  gl.viewport(originX, originY, outW, outH);
-  gl.disable(gl.BLEND);
-  gl.useProgram(p.program);
-  gl.bindVertexArray(r.vao);
-
-  gl.activeTexture(gl.TEXTURE0);
-  const scene = target.scene ?? r.scene;
-  gl.bindTexture(gl.TEXTURE_2D, scene.texture);
   gl.activeTexture(gl.TEXTURE1);
   gl.bindTexture(gl.TEXTURE_2D, target.mapTexture ?? r.mapTexture);
-
-  // Every uniform goes through a setter that skips the GL call when the
-  // program already holds the value (see glass-programs.ts).
-  setUniform1i(gl, p, "u_scene", 0);
   setUniform1i(gl, p, "u_map", 1);
-  setUniform2f(gl, p, "u_sceneSize", Math.max(1e-6, input.sceneWidth), Math.max(1e-6, input.sceneHeight));
-  setUniform4f(gl, p, "u_sceneUv", scene.uvScale[0], scene.uvScale[1], scene.uvOffset[0], scene.uvOffset[1]);
-  setUniform2f(gl, p, "u_viewportOrigin", viewport.left, viewport.top);
-  setUniform2f(gl, p, "u_viewportSize", viewport.width, viewport.height);
-  setUniform4f(gl, p, "u_outputRect", originX, originY, outW, outH);
   setUniform2f(gl, p, "u_lensOrigin", geometry.left, geometry.top);
   setUniform2f(gl, p, "u_lensSize", Math.max(1e-6, geometry.width), Math.max(1e-6, geometry.height));
   setUniform2f(gl, p, "u_ratio", ratioX, ratioY);

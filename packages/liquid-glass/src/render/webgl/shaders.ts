@@ -1,6 +1,7 @@
 /// <reference path="../shaders/glsl.d.ts" />
 import glassFragment from "../shaders/glass.frag.glsl?raw";
 import quadVertex from "../shaders/quad.vert.glsl?raw";
+import thumbFragment from "../shaders/thumb.frag.glsl?raw";
 import { shaderSource } from "../shaders/source";
 
 /**
@@ -50,16 +51,26 @@ import { shaderSource } from "../shaders/source";
  * thirds with chroma 0; it compiles in three quarters of the time, and has
  * 12 uniforms where that one had 40. The merged program gains little (a few
  * percent of fill): it is the same work minus the unused rect mask.
+ *
+ * A third program, **thumb** (`thumb.frag.glsl`), draws the lifted thumb of
+ * a switch or a slider. It reads no displacement map: the bend, the
+ * lighting, the hairline and the shadow all come from the signed distance
+ * of one rounded shape (see `src/thumb/`).
  */
 
-/** Which of the two glass programs a draw uses: one per mask mode. */
-export type GlassProgramKind = "rect" | "merged";
+/** Which glass program a draw uses: one per mask mode, and one for thumbs. */
+export type GlassProgramKind = "rect" | "merged" | "thumb";
 
-export const GLASS_PROGRAM_KINDS: readonly GlassProgramKind[] = ["rect", "merged"];
+export const GLASS_PROGRAM_KINDS: readonly GlassProgramKind[] = ["rect", "merged", "thumb"];
 
 /** The program a draw with this mask mode uses (`"map"` is the merged multi-lens mask). */
 export function glassProgramKind(maskMode: "rect" | "map" | undefined): GlassProgramKind {
   return maskMode === "map" ? "merged" : "rect";
+}
+
+/** The program a draw uses: the thumb program when it carries a thumb, else by its mask mode. */
+export function drawProgramKind(input: { maskMode?: "rect" | "map"; thumb?: unknown }): GlassProgramKind {
+  return input.thumb ? "thumb" : glassProgramKind(input.maskMode);
 }
 
 /** The one vertex shader every program shares: a quad over the whole viewport. */
@@ -68,6 +79,7 @@ export const GLASS_VERTEX_SHADER_SOURCE = shaderSource(quadVertex);
 const GLASS_FRAGMENT_SHADER_SOURCES: Record<GlassProgramKind, string> = {
   rect: shaderSource(glassFragment, { MERGED: false }),
   merged: shaderSource(glassFragment, { MERGED: true }),
+  thumb: shaderSource(thumbFragment),
 };
 
 /** The glass fragment shader as the program of this kind compiles it. */

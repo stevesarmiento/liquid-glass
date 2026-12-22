@@ -4,6 +4,9 @@ import { getCachedDisplacementMap } from "../../engine/map-cache";
 import type { LensParams, LiquidGlassEngine } from "../../engine/types";
 import type { GlassCanvasSource } from "../cpu/local-canvas";
 import { addGlassStageTime, glassNow } from "../../scene/perf-stats";
+import { thumbViewport } from "../../thumb/geometry";
+import type { GlassThumbLens } from "../../thumb/look";
+import { NEUTRAL_DISPLACEMENT_MAP } from "../contract";
 import { CANVAS_STRENGTH, resizeCanvas } from "../cpu/render-utils";
 import type { WebglGlassDrawInput, WebglGlassRenderer } from "./renderer";
 
@@ -45,6 +48,13 @@ export interface LocalGlassWebglRenderInput {
   sceneKey?: string;
   /** Source zoom about the lens center (see LocalGlassCanvasRenderInput.sourceZoom). */
   sourceZoom?: number;
+  /**
+   * Draw the lifted thumb of a switch or a slider instead (see
+   * `src/thumb/`). The lens's optics and the engine are not used, only its
+   * box and radius; the output reaches past the lens for the hairline and
+   * the shadow (`cssLeft` / `cssTop` say where it starts).
+   */
+  thumb?: GlassThumbLens;
 }
 
 /** buildLocalGlassDrawInput's input: everything but the renderer. */
@@ -56,6 +66,12 @@ export interface LocalGlassDrawBuild {
   /** CSS size the output canvas should be styled to. */
   cssWidth: number;
   cssHeight: number;
+  /**
+   * Where the output starts, relative to the lens's top-left corner, CSS px:
+   * 0 unless the draw reaches past the lens (a thumb).
+   */
+  cssLeft: number;
+  cssTop: number;
 }
 
 let defaultEngine: LiquidGlassEngine | null = null;
@@ -73,7 +89,6 @@ const lastSceneContent = new WeakMap<HTMLCanvasElement, string>();
  * Returns null when the scratch canvas cannot provide a 2D context.
  */
 export function buildLocalGlassDrawInput(spec: LocalGlassDrawSpec): LocalGlassDrawBuild | null {
-  const engine = spec.engine ?? (defaultEngine ??= createLiquidGlassEngine({ mode: "auto" }));
   const lens = normalizeLensParams(spec.lens);
   const pixelRatio = Math.max(1, Math.min(spec.pixelRatio ?? window.devicePixelRatio ?? 1, 3));
   const sceneWidth = Math.max(1, Math.round(spec.sourceWidth * pixelRatio));
@@ -120,6 +135,38 @@ export function buildLocalGlassDrawInput(spec: LocalGlassDrawSpec): LocalGlassDr
     addGlassStageTime("source", glassNow() - sourceStartedAt);
   }
 
+  const geometry = {
+    left: spec.lensX,
+    top: spec.lensY,
+    width: lens.width,
+    height: lens.height,
+    radius: lens.radius,
+  };
+
+  if (spec.thumb) {
+    const viewport = thumbViewport(geometry, spec.thumb.look, pixelRatio);
+    return {
+      input: {
+        scene: spec.sceneCanvas,
+        sceneKey: spec.sceneKey,
+        map: NEUTRAL_DISPLACEMENT_MAP,
+        lens,
+        geometry,
+        sceneWidth: spec.sourceWidth,
+        sceneHeight: spec.sourceHeight,
+        viewport: { left: viewport.left, top: viewport.top, width: viewport.width, height: viewport.height },
+        fit: "fill",
+        pixelRatio,
+        thumb: spec.thumb,
+      },
+      cssWidth: viewport.width,
+      cssHeight: viewport.height,
+      cssLeft: viewport.left - spec.lensX,
+      cssTop: viewport.top - spec.lensY,
+    };
+  }
+
+  const engine = spec.engine ?? (defaultEngine ??= createLiquidGlassEngine({ mode: "auto" }));
   const mapLens = spec.mapLens ? normalizeLensParams(spec.mapLens) : lens;
   const map = getCachedDisplacementMap(engine, mapLens);
 
@@ -132,13 +179,7 @@ export function buildLocalGlassDrawInput(spec: LocalGlassDrawSpec): LocalGlassDr
       map,
       lens,
       mapLens: mapLens !== lens ? mapLens : undefined,
-      geometry: {
-        left: spec.lensX,
-        top: spec.lensY,
-        width: lens.width,
-        height: lens.height,
-        radius: lens.radius,
-      },
+      geometry,
       sceneWidth: spec.sourceWidth,
       sceneHeight: spec.sourceHeight,
       viewport: { left: spec.lensX, top: spec.lensY, width: lens.width, height: lens.height },
@@ -148,6 +189,8 @@ export function buildLocalGlassDrawInput(spec: LocalGlassDrawSpec): LocalGlassDr
     },
     cssWidth: lens.width,
     cssHeight: lens.height,
+    cssLeft: 0,
+    cssTop: 0,
   };
 }
 

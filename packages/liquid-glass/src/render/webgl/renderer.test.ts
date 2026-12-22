@@ -7,7 +7,16 @@ import { generateDisplacementMap } from "../../engine/ts-engine";
 import type { DisplacementMap } from "../../engine/types";
 import { beginResources, createWebglGlassRenderer, deleteResources, type WebglGlassDrawInput } from "./renderer";
 import { planBlur } from "./blur";
-import { createStubGl as createSharedStubGl, lastUniform } from "./test-stub-gl";
+import { NEUTRAL_DISPLACEMENT_MAP } from "../contract";
+import {
+  GLASS_THUMB_LOOK_KEYS,
+  THUMB_REST_RIM,
+  glassThumbLook,
+  type GlassThumbLens,
+  type GlassThumbLook,
+} from "../../thumb/look";
+import { glassUniformNames } from "./glass-programs";
+import { createStubGl as createSharedStubGl, dataUploads, lastUniform, sceneUploads } from "./test-stub-gl";
 
 /**
  * Minimal hand-rolled WebGL2 stub: records call names so tests can assert the
@@ -1275,6 +1284,325 @@ describe("uniforms are only sent when they change", () => {
     const before = calls.filter((name) => name === "bindFramebuffer").length;
     renderer.render(input);
     expect(calls.filter((name) => name === "bindFramebuffer").length).toBe(before + 1);
+    renderer.destroy();
+  });
+});
+
+describe("a thumb draw", () => {
+  /** A look whose every number is different, so each uniform component says where it came from. */
+  const look = Object.fromEntries(
+    GLASS_THUMB_LOOK_KEYS.map((key, index) => [key, (index + 1) / 32]),
+  ) as unknown as GlassThumbLook;
+  const thumbOf = (overrides: Partial<GlassThumbLens> = {}): GlassThumbLens => ({
+    kind: "switch",
+    lift: 0.75,
+    alpha: 0.5,
+    look,
+    ...overrides,
+  });
+  /** A 50 x 33 lens at (35, 23.5) in a 120 x 80 scene, drawn into the 84 x 67 box around it. */
+  const thumbInput = (overrides: Partial<WebglGlassDrawInput> = {}): WebglGlassDrawInput => {
+    const lens = normalizeLensParams({ width: 50, height: 33, radius: 16.5, mapSize: 16 });
+    return makeDrawInput({
+      map: NEUTRAL_DISPLACEMENT_MAP,
+      lens,
+      geometry: { left: 35, top: 23.5, width: 50, height: 33, radius: 16.5 },
+      sceneWidth: 120,
+      sceneHeight: 80,
+      viewport: { left: 18, top: 6, width: 84, height: 67 },
+      thumb: thumbOf(),
+      ...overrides,
+    });
+  };
+
+  function setup(parallelCompile = false, options: Parameters<typeof createWebglGlassRenderer>[1] = {}) {
+    const stub = createSharedStubGl({ parallelCompile });
+    const canvas = createStubCanvas(stub.gl);
+    const onContextLost = vi.fn();
+    const renderer = createWebglGlassRenderer(canvas, { onContextLost, ...options })!;
+    /** Kinds of the programs the canvas was drawn to with, in order. */
+    const glassDraws = () => stub.drawKinds.filter((_kind, index) => stub.drawTargets[index] === null);
+    /** The uniforms sent to the thumb program since the last call, by name. */
+    const sent = () => {
+      const entries = stub.uniformCalls
+        .filter((call) => call.program?.kind === "thumb")
+        .map((call) => [call.name, call.values] as const);
+      stub.uniformCalls.length = 0;
+      return Object.fromEntries(entries);
+    };
+    return { ...stub, canvas, renderer, onContextLost, glassDraws, sent };
+  }
+
+  it("is drawn with the thumb program, built by the first draw that needs it and only once", () => {
+    const { renderer, programs, glassDraws } = setup();
+    const kinds = () => programs.map((program) => program.kind);
+    expect(kinds()).toEqual(["downsample", "blur", "rect"]);
+
+    renderer.render(thumbInput());
+    expect(kinds()).toEqual(["downsample", "blur", "rect", "thumb"]);
+    expect(glassDraws()).toEqual(["thumb"]);
+
+    renderer.render(thumbInput({ thumb: thumbOf({ lift: 1 }) }));
+    renderer.render(makeDrawInput());
+    renderer.render(thumbInput());
+    expect(kinds()).toEqual(["downsample", "blur", "rect", "thumb"]);
+    expect(glassDraws()).toEqual(["thumb", "thumb", "rect", "thumb"]);
+
+    renderer.destroy();
+    expect(programs.every((program) => program.deleted)).toBe(true);
+  });
+
+  it("is a thumb draw whatever mask mode comes with it", () => {
+    const { renderer, programs, glassDraws } = setup();
+    renderer.render(thumbInput({ maskMode: "map" }));
+    renderer.render(thumbInput({ maskMode: "rect" }));
+    expect(glassDraws()).toEqual(["thumb", "thumb"]);
+    // The merged program was never needed.
+    expect(programs.map((program) => program.kind)).toEqual(["downsample", "blur", "rect", "thumb"]);
+    renderer.destroy();
+  });
+
+  it("sends the thumb program its box, its state and the look's numbers", () => {
+    const { renderer, sent } = setup();
+    renderer.render(thumbInput());
+
+    expect(sent()).toEqual({
+      u_scene: [0],
+      u_sceneSize: [120, 80],
+      u_sceneUv: [1, 1, 0, 0],
+      u_viewportOrigin: [18, 6],
+      u_viewportSize: [84, 67],
+      u_outputRect: [0, 0, 84, 67],
+      // The lens's centre and half size.
+      u_box: [60, 40, 25, 16.5],
+      // Radius, corner smoothing, CSS px per output pixel.
+      u_corner: [16.5, look.smoothing, 1],
+      // Lift, opacity, 1 for a switch, dark.
+      u_state: [0.75, 0.5, 1, look.dark],
+      u_pinch: [look.pinchX, look.pinchY, look.squeeze, look.enter],
+      u_rim: [look.rimBand, look.rimBend, look.dispersion, look.reflect],
+      u_face: [look.veil, look.vivid, look.shoulderShade, look.endShade],
+      u_lighting: [look.shine, look.sheen, look.hairline, look.hairlineCap],
+      u_shadow: [look.shadow, look.shadowOffset, look.shadowBlur, look.shadowWidth],
+      u_edge: [look.hairlineWidth, look.rimShade],
+      u_rest: [15, 1 / 3, 2.5, 0.22],
+    });
+    renderer.destroy();
+  });
+
+  it("sends every uniform the thumb program has, and only those", () => {
+    const { renderer, sent, uniformCalls } = setup();
+    renderer.render(thumbInput());
+    const names = uniformCalls.filter((call) => call.program?.kind === "thumb").map((call) => call.name);
+    expect([...names].sort()).toEqual([...glassUniformNames("thumb")].sort());
+    // Every look number went somewhere, and the resting rim is the shared one.
+    const values = Object.values(sent()).flat();
+    for (const key of GLASS_THUMB_LOOK_KEYS.filter((name) => name !== "growX" && name !== "growY")) {
+      expect(values, key).toContain(look[key]);
+    }
+    expect(Object.values(THUMB_REST_RIM).every((value) => values.includes(value))).toBe(true);
+    renderer.destroy();
+  });
+
+  it("says a slider is not a switch, and takes the default looks as they are", () => {
+    const { renderer, sent } = setup();
+    const slider = glassThumbLook("slider", "dark");
+    renderer.render(thumbInput({ thumb: { kind: "slider", lift: 1, alpha: 1, look: slider } }));
+    const uniforms = sent();
+    expect(uniforms.u_state).toEqual([1, 1, 0, 1]);
+    expect(uniforms.u_rim).toEqual([0.16, 0.26, 0.03, 1]);
+    expect(uniforms.u_shadow).toEqual([0.33, 19, 9, 15]);
+    expect(uniforms.u_edge).toEqual([0.85, 0.07]);
+    expect(uniforms.u_lighting).toEqual([0.22, 0.0825, 0.34, 0]);
+    renderer.destroy();
+  });
+
+  it("never lets the corner radius exceed half the lens's short side, or go below 0", () => {
+    const { renderer, sent } = setup();
+    const geometry = { left: 35, top: 23.5, width: 50, height: 33, radius: 400 };
+    renderer.render(thumbInput({ geometry }));
+    expect(sent().u_corner).toEqual([16.5, look.smoothing, 1]);
+    renderer.render(thumbInput({ geometry: { ...geometry, width: 20 } }));
+    expect(sent().u_corner).toEqual([10, look.smoothing, 1]);
+    renderer.render(thumbInput({ geometry: { ...geometry, radius: -4 } }));
+    expect(sent().u_corner).toEqual([0, look.smoothing, 1]);
+    renderer.destroy();
+  });
+
+  it("tells the shader how many CSS px an output pixel is", () => {
+    const { renderer, sent, canvas } = setup();
+    renderer.render(thumbInput({ pixelRatio: 2 }));
+    const uniforms = sent();
+    expect(canvas.width).toBe(168);
+    expect(canvas.height).toBe(134);
+    expect(uniforms.u_outputRect).toEqual([0, 0, 168, 134]);
+    expect(uniforms.u_corner).toEqual([16.5, look.smoothing, 0.5]);
+    // The scene and the lens stay in CSS px.
+    expect(uniforms.u_sceneSize).toEqual([120, 80]);
+    expect(uniforms.u_box).toEqual([60, 40, 25, 16.5]);
+    renderer.destroy();
+  });
+
+  it("draws over the whole scene when no viewport is given", () => {
+    const { renderer, sent } = setup();
+    renderer.render(thumbInput({ viewport: undefined }));
+    const uniforms = sent();
+    expect(uniforms.u_viewportOrigin).toEqual([0, 0]);
+    expect(uniforms.u_viewportSize).toEqual([120, 80]);
+    expect(uniforms.u_corner).toEqual([16.5, look.smoothing, 1]);
+    renderer.destroy();
+  });
+
+  it("uploads no displacement map, and touches none of the map's uniforms", () => {
+    const { renderer, texImages, uniformCalls } = setup();
+    renderer.render(thumbInput());
+    renderer.render(thumbInput({ map: makeMap(8), sceneKey: "other" }));
+
+    expect(dataUploads(texImages)).toHaveLength(0);
+    expect(sceneUploads(texImages)).toHaveLength(2);
+    const names = new Set(uniformCalls.map((call) => call.name));
+    for (const name of ["u_map", "u_lensOrigin", "u_lensSize", "u_ratio", "u_chromaScale", "u_radius"]) {
+      expect(names.has(name), name).toBe(false);
+    }
+    renderer.destroy();
+  });
+
+  it("leaves the map a lens uploaded in place: the lens after a thumb uploads nothing again", () => {
+    const { renderer, texImages } = setup();
+    const lensInput = makeDrawInput();
+    renderer.render(lensInput);
+    expect(dataUploads(texImages)).toHaveLength(1);
+
+    renderer.render(thumbInput());
+    renderer.render(lensInput);
+    expect(dataUploads(texImages)).toHaveLength(1);
+    renderer.destroy();
+  });
+
+  it("reads the scene sharp: no blur pass, however much blur the lens asks for", () => {
+    const { renderer, drawKinds, sent } = setup();
+    const base = thumbInput();
+    const blurry = { ...base.lens, blur: 12 };
+
+    renderer.render({ ...base, lens: blurry });
+    expect(drawKinds).not.toContain("blur");
+    expect(drawKinds[drawKinds.length - 1]).toBe("thumb");
+    // The texture is the scene itself, unpadded.
+    expect(sent().u_sceneUv).toEqual([1, 1, 0, 0]);
+
+    // The same input as a lens does blur, into a padded grid.
+    drawKinds.length = 0;
+    renderer.render({ ...base, lens: blurry, thumb: undefined, sceneKey: "lens" });
+    expect(drawKinds).toContain("blur");
+    renderer.destroy();
+  });
+
+  it("keeps the scene it prepared for as long as the scene key holds, whatever the lens does", () => {
+    const { renderer, texImages, drawKinds } = setup();
+    renderer.render(thumbInput());
+    const draws = drawKinds.length;
+    expect(sceneUploads(texImages)).toHaveLength(1);
+
+    // The lens lifts, grows and moves over the same scene: one glass pass each.
+    renderer.render(thumbInput({ thumb: thumbOf({ lift: 1 }) }));
+    renderer.render(thumbInput({ geometry: { left: 40, top: 20, width: 52, height: 34, radius: 17 } }));
+    renderer.render(thumbInput({ lens: { ...thumbInput().lens, blur: 30 } }));
+    expect(sceneUploads(texImages)).toHaveLength(1);
+    expect(drawKinds.length).toBe(draws + 3);
+
+    renderer.render(thumbInput({ sceneKey: "changed" }));
+    expect(sceneUploads(texImages)).toHaveLength(2);
+    renderer.destroy();
+  });
+
+  it("does not share a prepared scene with a blurred lens of the same key", () => {
+    const { renderer, texImages } = setup();
+    const base = thumbInput();
+    renderer.render(base);
+    // The same scene key, but this one wants the scene blurred.
+    renderer.render({ ...base, thumb: undefined, lens: { ...base.lens, blur: 12 } });
+    expect(sceneUploads(texImages)).toHaveLength(2);
+    renderer.destroy();
+  });
+
+  it("sends only what changed between two thumb draws", () => {
+    const { renderer, sent } = setup();
+    renderer.render(thumbInput());
+    sent();
+
+    renderer.render(thumbInput());
+    expect(sent()).toEqual({});
+
+    // The lens lifts.
+    renderer.render(thumbInput({ thumb: thumbOf({ lift: 1, alpha: 1 }) }));
+    expect(sent()).toEqual({ u_state: [1, 1, 1, look.dark] });
+
+    // It moves and grows.
+    renderer.render(
+      thumbInput({
+        thumb: thumbOf({ lift: 1, alpha: 1 }),
+        geometry: { left: 40, top: 23.5, width: 52, height: 33, radius: 16.5 },
+      }),
+    );
+    expect(sent()).toEqual({ u_box: [66, 40, 26, 16.5] });
+
+    // One number of the look changes.
+    renderer.render(
+      thumbInput({
+        thumb: thumbOf({ lift: 1, alpha: 1, look: { ...look, veil: 0.9 } }),
+        geometry: { left: 40, top: 23.5, width: 52, height: 33, radius: 16.5 },
+      }),
+    );
+    expect(sent()).toEqual({ u_face: [0.9, look.vivid, look.shoulderShade, look.endShade] });
+    renderer.destroy();
+  });
+
+  it("keeps the lens programs' uniforms apart from its own", () => {
+    const { renderer, uniformCalls } = setup();
+    const lensInput = makeDrawInput();
+    renderer.render(lensInput);
+    renderer.render(thumbInput());
+    uniformCalls.length = 0;
+
+    // Back to the lens, unchanged: nothing to send to either program.
+    renderer.render(lensInput);
+    expect(uniformCalls.filter((call) => call.program?.kind === "rect")).toEqual([]);
+    expect(uniformCalls.filter((call) => call.program?.kind === "thumb")).toEqual([]);
+    renderer.destroy();
+  });
+
+  it("draws one quad per thumb draw, and counts it", () => {
+    const { renderer, drawKinds, drawTargets } = setup();
+    renderer.render(thumbInput());
+    const before = drawKinds.length;
+    renderer.render(thumbInput({ thumb: thumbOf({ lift: 0.2 }) }));
+    expect(drawKinds.slice(before)).toEqual(["thumb"]);
+    expect(drawTargets[drawTargets.length - 1]).toBeNull();
+    renderer.destroy();
+  });
+
+  it("a thumb program that does not build is reported as a loss, so the owner falls back", () => {
+    const { renderer, compile, onContextLost, glassDraws } = setup();
+    compile.linkOk = false;
+    renderer.render(thumbInput());
+    expect(glassDraws()).toEqual([]);
+    expect(onContextLost).toHaveBeenCalledTimes(1);
+    expect(renderer.isContextLost()).toBe(true);
+    renderer.destroy();
+  });
+
+  it("where builds run in the background, a first thumb draw waits for its program and draws", () => {
+    vi.useFakeTimers();
+    const { renderer, compile, programs, glassDraws } = setup(true);
+    compile.complete = true;
+    vi.advanceTimersByTime(0);
+    expect(renderer.isReady()).toBe(true);
+    compile.complete = false;
+
+    renderer.render(thumbInput());
+
+    expect(programs.map((program) => program.kind)).toEqual(["downsample", "blur", "rect", "thumb"]);
+    expect(glassDraws()).toEqual(["thumb"]);
     renderer.destroy();
   });
 });

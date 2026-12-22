@@ -43,7 +43,10 @@ import {
 } from "./webgl/renderer";
 import { glassProgramsSettled, requestGlassProgram, requireGlassProgram } from "./webgl/glass-programs";
 import { pollUntil } from "./webgl/programs";
-import { GLASS_PROGRAM_KINDS, glassProgramKind, type GlassProgramKind } from "./webgl/shaders";
+import { GLASS_PROGRAM_KINDS, drawProgramKind, type GlassProgramKind } from "./webgl/shaders";
+
+/** The glass programs a compositor builds on its own when builds run in the background. */
+const STARTUP_PROGRAM_KINDS: readonly GlassProgramKind[] = ["rect", "merged"];
 
 /**
  * Shared glass compositor: ONE WebGL2 context per page for every
@@ -173,6 +176,15 @@ export interface GlassCompositor {
    * was destroyed first. Never rejects.
    */
   whenReady(): Promise<boolean>;
+  /**
+   * Has the glass program of this kind built before a draw needs it, so the
+   * first such draw does not wait. Where the browser builds in the
+   * background the build is started (the two lens programs are under way
+   * from the start; the thumb program only once it is asked for) and this
+   * returns at once; elsewhere the program is built here, on the spot. True
+   * when the program is ready on return.
+   */
+  prepareProgram(kind: GlassProgramKind): boolean;
   register(target: GlassCompositorTarget): GlassCompositorInstance;
   readonly instanceCount: number;
   /**
@@ -405,10 +417,11 @@ export function createGlassCompositor(options: CreateGlassCompositorOptions = {}
     }
     pending = build;
     // A background build costs the main thread nothing, so have the other
-    // glass programs built now too: a merged shape (a dropdown) then draws
-    // as soon as a rect one would. Where building blocks, they are left
-    // until a shape needs one.
-    if (!options.glassPrograms) for (const kind of GLASS_PROGRAM_KINDS) build.wantGlassProgram(kind);
+    // lens program built now too: a merged shape (a dropdown) then draws
+    // as soon as a rect one would. Where building blocks, it is left until
+    // a shape needs one. The thumb program is not built here: only a page
+    // with a switch or a slider wants it, and those ask (`prepareProgram`).
+    if (!options.glassPrograms) for (const kind of STARTUP_PROGRAM_KINDS) build.wantGlassProgram(kind);
     stopPolling = pollUntil(() => {
       if (!build.isComplete()) return false;
       if (settle()) drain(false);
@@ -681,7 +694,7 @@ export function createGlassCompositor(options: CreateGlassCompositorOptions = {}
     const { record, input, pixelRatio, sceneW, sceneH } = job;
     // Each instance owns its blurred scene, so the cache check is just "does
     // my texture already hold this content".
-    const blurRadiusPx = Math.round(Math.max(0, input.lens.blur) * pixelRatio);
+    const blurRadiusPx = input.thumb ? 0 : Math.round(Math.max(0, input.lens.blur) * pixelRatio);
     const key = {
       sceneKey: input.sceneKey ?? null,
       sceneWidth: sceneW,
@@ -858,7 +871,7 @@ export function createGlassCompositor(options: CreateGlassCompositorOptions = {}
         // The glass program of this draw's mask mode may not exist yet. A
         // flush that must not wait leaves the instance as it is until the
         // program is built; one that does not build sends it to its fallback.
-        const kind = glassProgramKind(job.input.maskMode);
+        const kind = drawProgramKind(job.input);
         try {
           if (wait) requireGlassProgram(gl, r.glass, kind);
           else if (!requestGlassProgram(gl, r.glass, kind)) {
@@ -998,6 +1011,23 @@ export function createGlassCompositor(options: CreateGlassCompositorOptions = {}
         readyWaiters.push(resolve);
       });
     },
+    prepareProgram(kind) {
+      if (destroyed || failed || isLost()) return false;
+      const r = resources;
+      if (!r) {
+        // Still building: have this one built alongside.
+        pending?.wantGlassProgram(kind);
+        return false;
+      }
+      try {
+        if (requestGlassProgram(gl, r.glass, kind)) return true;
+      } catch {
+        // Remembered in `r.glass`: a draw that needs it is sent to its fallback.
+        return false;
+      }
+      pollPrograms();
+      return false;
+    },
     get instanceCount() {
       return instances.size;
     },
@@ -1019,7 +1049,7 @@ export function createGlassCompositor(options: CreateGlassCompositorOptions = {}
           const queued = enqueue(record, input);
           // Still building: have this draw's glass program built alongside
           // the rest, rather than started once they are done.
-          if (queued) pending?.wantGlassProgram(glassProgramKind(input.maskMode));
+          if (queued) pending?.wantGlassProgram(drawProgramKind(input));
           return queued;
         },
         invalidate() {

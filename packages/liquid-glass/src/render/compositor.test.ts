@@ -19,6 +19,8 @@ import {
   sceneUploads,
   textureAllocations,
 } from "./webgl/test-stub-gl";
+import { glassThumbLook, type GlassThumbLens } from "../thumb/look";
+import { NEUTRAL_DISPLACEMENT_MAP } from "./contract";
 import { planBlur } from "./webgl/blur";
 import type { WebglGlassDrawInput } from "./webgl/renderer";
 
@@ -3622,5 +3624,482 @@ describe("how big the shared canvas is kept: roomy, or snug where copies hold th
     resetGlassPerfCounters();
     expect(getGlassPerfSnapshot().canvasFit).toBe("snug");
     compositor.destroy();
+  });
+});
+
+describe("the thumb program", () => {
+  const kinds = (programs: Array<{ kind: string }>) => programs.map((program) => program.kind);
+  /** Runs the microtask flush an `update()` schedules. */
+  const microtask = () => Promise.resolve();
+  const thumb: GlassThumbLens = { kind: "switch", lift: 1, alpha: 1, look: glassThumbLook("switch") };
+  /** A 50 x 33 lens at (35, 23.5) in a 120 x 80 scene, drawn into the 84 x 67 box around it. */
+  const thumbInput = (overrides: Partial<WebglGlassDrawInput> = {}) =>
+    makeDrawInput({
+      map: NEUTRAL_DISPLACEMENT_MAP,
+      lens: normalizeLensParams({ width: 50, height: 33, radius: 16.5, mapSize: 16 }),
+      geometry: { left: 35, top: 23.5, width: 50, height: 33, radius: 16.5 },
+      sceneWidth: 120,
+      sceneHeight: 80,
+      viewport: { left: 18, top: 6, width: 84, height: 67 },
+      sceneKey: "thumb-scene",
+      thumb,
+      ...overrides,
+    });
+
+  function setup(parallelCompile: boolean, options: Parameters<typeof createGlassCompositor>[0] = {}) {
+    vi.useFakeTimers();
+    const stub = createStubGl({ parallelCompile });
+    const glCanvas = createStubGlCanvas(stub.gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas, ...options })!;
+    /** Kinds of the programs the shared canvas was drawn to with, in order. */
+    const glassDraws = () => stub.drawKinds.filter((_kind, index) => stub.drawTargets[index] === null);
+    return { ...stub, glCanvas, compositor, glassDraws };
+  }
+
+  /** A compositor in a browser that builds in the background, with its own programs built and in use. */
+  function ready() {
+    const context = setup(true);
+    context.compile.complete = true;
+    // The first three on the first tick, the merged program on the next.
+    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(4);
+    expect(context.compositor.isReady()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    context.compile.complete = false;
+    context.compile.statusQueries = 0;
+    /** Lets the program being built finish and the poll notice. */
+    const finishProgram = () => {
+      context.compile.complete = true;
+      vi.advanceTimersByTime(4);
+    };
+    return { ...context, finishProgram };
+  }
+
+  describe("is not built until something asks for it", () => {
+    it("where builds run in the background: the two lens programs only", () => {
+      const { compositor, programs } = ready();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      compositor.destroy();
+    });
+
+    it("where building blocks: not by any number of lens draws", () => {
+      const { compositor, programs } = setup(false);
+      const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+      instance.update(makeDrawInput());
+      compositor.flush();
+      instance.update(makeDrawInput({ maskMode: "map", sceneKey: "merged" }));
+      compositor.flush();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      compositor.destroy();
+    });
+
+    it("nor after a restored context, even when it had been built before", () => {
+      const { compositor, glCanvas, programs } = setup(false);
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(kinds(programs).slice(4)).toEqual(["downsample", "blur", "rect"]);
+      // Asking again builds it for the new context.
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+      expect(kinds(programs).slice(4)).toEqual(["downsample", "blur", "rect", "thumb"]);
+      compositor.destroy();
+    });
+  });
+
+  describe("prepareProgram(), where the browser cannot build in the background", () => {
+    it("builds the thumb program on the spot and says it is ready", () => {
+      const { compositor, programs } = setup(false);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect"]);
+
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "thumb"]);
+      // Nothing is left running.
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+      expect(programs.every((program) => program.deleted)).toBe(true);
+    });
+
+    it("builds it once however often it is asked", () => {
+      const { compositor, programs, compile } = setup(false);
+      compositor.prepareProgram("thumb");
+      const queries = compile.statusQueries;
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+      expect(programs).toHaveLength(4);
+      expect(compile.statusQueries).toBe(queries);
+      compositor.destroy();
+    });
+
+    it("says yes for a program the compositor already has, and builds nothing", () => {
+      const { compositor, programs } = setup(false);
+      expect(compositor.prepareProgram("rect")).toBe(true);
+      expect(programs).toHaveLength(3);
+      // And builds the merged one the same way as the thumb's.
+      expect(compositor.prepareProgram("merged")).toBe(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      compositor.destroy();
+    });
+
+    it("a thumb then draws in its first microtask, with that program and nothing more to build", async () => {
+      const { compositor, programs, glassDraws } = setup(false);
+      compositor.prepareProgram("thumb");
+      const target = createStub2dCanvas();
+      expect(compositor.register({ canvas: target.canvas }).update(thumbInput())).toBe(true);
+      await microtask();
+      expect(glassDraws()).toEqual(["thumb"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(programs).toHaveLength(4);
+      compositor.destroy();
+    });
+
+    it("says no, without throwing, when the program does not build, and leaves the rest drawing", async () => {
+      const { compositor, compile, glassDraws } = setup(false);
+      compile.linkOk = false;
+
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      // Remembered: asked again, it is not built again.
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+
+      expect(compositor.isAvailable()).toBe(true);
+      expect(compositor.isReady()).toBe(true);
+      compile.linkOk = true;
+      const lens = createStub2dCanvas();
+      const knob = createStub2dCanvas();
+      const onFallback = vi.fn();
+      compositor.register({ canvas: lens.canvas }).update(makeDrawInput());
+      compositor.register({ canvas: knob.canvas, onFallback }).update(thumbInput());
+      await microtask();
+      expect(glassDraws()).toEqual(["rect"]);
+      expect(lens.drawImageCalls).toHaveLength(1);
+      // The thumb is sent to its fallback: the CPU draws it.
+      expect(knob.drawImageCalls).toHaveLength(0);
+      expect(onFallback).toHaveBeenCalledTimes(1);
+      compositor.destroy();
+    });
+  });
+
+  describe("prepareProgram(), where the browser builds in the background", () => {
+    it("starts the build and returns at once, without waiting for the compiler", () => {
+      const { compositor, programs, compile } = ready();
+
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "thumb"]);
+      expect(compile.statusQueries).toBe(0);
+      // One watch on the build.
+      expect(vi.getTimerCount()).toBe(1);
+      compositor.destroy();
+    });
+
+    it("starts one build and one watch however often it is asked while it builds", () => {
+      const { compositor, programs, compile } = ready();
+      for (let i = 0; i < 6; i += 1) expect(compositor.prepareProgram("thumb")).toBe(false);
+      vi.advanceTimersByTime(200);
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      expect(programs).toHaveLength(5);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(compile.statusQueries).toBe(0);
+      compositor.destroy();
+    });
+
+    it("says yes once the browser reports the program done, and the watch is over", () => {
+      const { compositor, programs, compile, finishProgram } = ready();
+      compositor.prepareProgram("thumb");
+
+      finishProgram();
+
+      expect(vi.getTimerCount()).toBe(0);
+      // Taken into use when it was done: one status read, and none for asking.
+      expect(compile.statusQueries).toBe(1);
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+      expect(compile.statusQueries).toBe(1);
+      expect(programs).toHaveLength(5);
+      compositor.destroy();
+    });
+
+    it("says yes for the programs the compositor built on its own", () => {
+      const { compositor, programs } = ready();
+      expect(compositor.prepareProgram("rect")).toBe(true);
+      expect(compositor.prepareProgram("merged")).toBe(true);
+      expect(programs).toHaveLength(4);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("asked while the compositor itself is still building, has the program built alongside the rest", () => {
+      const { compositor, programs, compile } = setup(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      // In the call itself, and once.
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "thumb"]);
+      expect(compile.statusQueries).toBe(0);
+      expect(compositor.isReady()).toBe(false);
+
+      // It does not hold readiness up, and is in use by the time the others are.
+      compile.complete = true;
+      vi.advanceTimersByTime(0);
+      expect(compositor.isReady()).toBe(true);
+      vi.advanceTimersByTime(4);
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+      expect(programs).toHaveLength(5);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("a thumb queued while the compositor is still building has its program started in the update itself", () => {
+      const { compositor, programs } = setup(true);
+      const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+      expect(instance.update(thumbInput())).toBe(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "thumb"]);
+      compositor.destroy();
+    });
+
+    it("a thumb that arrives before its program is accepted, waits, and is drawn when the program is done", async () => {
+      const { compositor, compile, glassDraws, finishProgram } = ready();
+      compositor.prepareProgram("thumb");
+      const target = createStub2dCanvas();
+      const onFallback = vi.fn();
+      const instance = compositor.register({ canvas: target.canvas, onFallback });
+
+      expect(instance.update(thumbInput())).toBe(true);
+      await microtask();
+      expect(target.drawImageCalls).toHaveLength(0);
+      expect(compile.statusQueries).toBe(0);
+
+      // The last state given is the one drawn.
+      instance.update(thumbInput({ thumb: { ...thumb, lift: 0.5 }, sceneWidth: 130 }));
+      await microtask();
+      finishProgram();
+
+      expect(glassDraws()).toEqual(["thumb"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(onFallback).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("a thumb with no one having asked first starts the build itself, and lens draws go on meanwhile", async () => {
+      const { compositor, programs, glassDraws, finishProgram } = ready();
+      const lens = createStub2dCanvas();
+      const knob = createStub2dCanvas();
+      const lensInstance = compositor.register({ canvas: lens.canvas });
+      compositor.register({ canvas: knob.canvas }).update(thumbInput());
+      lensInstance.update(makeDrawInput());
+      await microtask();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "thumb"]);
+      expect(glassDraws()).toEqual(["rect"]);
+      expect(knob.drawImageCalls).toHaveLength(0);
+
+      lensInstance.update(makeDrawInput({ sceneKey: "next" }));
+      await microtask();
+      expect(lens.drawImageCalls).toHaveLength(2);
+
+      finishProgram();
+      expect(glassDraws()).toEqual(["rect", "rect", "thumb"]);
+      expect(knob.drawImageCalls).toHaveLength(1);
+      compositor.destroy();
+    });
+
+    it("once prepared, a thumb draws in its first microtask with no build and no read", async () => {
+      const { compositor, programs, compile, glassDraws, finishProgram } = ready();
+      compositor.prepareProgram("thumb");
+      finishProgram();
+      compile.complete = false;
+      compile.statusQueries = 0;
+
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(thumbInput());
+      await microtask();
+
+      expect(glassDraws()).toEqual(["thumb"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(compile.statusQueries).toBe(0);
+      expect(programs).toHaveLength(5);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("says no for a program that turned out not to build, and sends thumbs to their fallback", async () => {
+      const { compositor, compile, finishProgram } = ready();
+      compositor.prepareProgram("thumb");
+      compile.linkOk = false;
+      finishProgram();
+
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(compositor.isAvailable()).toBe(true);
+
+      const knob = createStub2dCanvas();
+      const onFallback = vi.fn();
+      compositor.register({ canvas: knob.canvas, onFallback }).update(thumbInput());
+      await microtask();
+      expect(onFallback).toHaveBeenCalledTimes(1);
+      expect(knob.drawImageCalls).toHaveLength(0);
+      compositor.destroy();
+    });
+
+    it("destroying the compositor while the program builds stops the watch and releases it", () => {
+      const { compositor, programs, compile } = ready();
+      compositor.prepareProgram("thumb");
+      compositor.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(programs.every((program) => program.deleted)).toBe(true);
+      compile.complete = true;
+      vi.advanceTimersByTime(1000);
+      expect(compile.statusQueries).toBe(0);
+    });
+  });
+
+  describe("prepareProgram() on a compositor that cannot draw", () => {
+    it("says no after destroy, and builds nothing", () => {
+      const { compositor, programs } = setup(false);
+      compositor.destroy();
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      expect(compositor.prepareProgram("rect")).toBe(false);
+      expect(programs).toHaveLength(3);
+    });
+
+    it("says no while the context is lost, and builds nothing", () => {
+      const { compositor, glCanvas, programs } = setup(false);
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      expect(compositor.prepareProgram("rect")).toBe(false);
+      expect(programs).toHaveLength(3);
+      compositor.destroy();
+    });
+
+    it("says no when the context reads as lost before the browser has said so", () => {
+      const { compositor, programs, setContextLost } = setup(false);
+      setContextLost(true);
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      expect(programs).toHaveLength(3);
+      compositor.destroy();
+    });
+
+    it("says no once the compositor's own programs failed to build", () => {
+      const { compositor, compile, programs } = setup(true);
+      compile.linkOk = false;
+      compile.complete = true;
+      vi.advanceTimersByTime(4);
+      expect(compositor.isAvailable()).toBe(false);
+      const built = programs.length;
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      expect(programs).toHaveLength(built);
+      compositor.destroy();
+    });
+  });
+
+  describe("a thumb draw", () => {
+    it("is built for in the flush that first needs it where building blocks, and drawn with the thumb program", () => {
+      const { compositor, programs, glassDraws } = setup(false);
+      const lens = createStub2dCanvas();
+      const knob = createStub2dCanvas();
+      compositor.register({ canvas: lens.canvas }).update(makeDrawInput());
+      compositor.register({ canvas: knob.canvas }).update(thumbInput());
+      compositor.flush();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "thumb"]);
+      // One draw each, in the order the shared canvas was packed (largest first).
+      expect(glassDraws()).toEqual(["thumb", "rect"]);
+      expect(lens.drawImageCalls).toHaveLength(1);
+      expect(knob.drawImageCalls).toHaveLength(1);
+      compositor.destroy();
+    });
+
+    it("is a thumb draw whatever mask mode comes with it", () => {
+      const { compositor, programs, glassDraws } = setup(false);
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(thumbInput({ maskMode: "map" }));
+      compositor.flush();
+      expect(glassDraws()).toEqual(["thumb"]);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "thumb"]);
+      compositor.destroy();
+    });
+
+    it("comes out at the size of its viewport in device pixels", () => {
+      const { compositor } = setup(false);
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(thumbInput({ pixelRatio: 2 }));
+      compositor.flush();
+      expect(target.canvas.width).toBe(168);
+      expect(target.canvas.height).toBe(134);
+      expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 168, 134]);
+      compositor.destroy();
+    });
+
+    it("reads the scene sharp: no blur pass, whatever blur its lens carries", () => {
+      const { compositor, drawKinds, uniformCalls } = setup(false);
+      const base = thumbInput();
+      const blurry = { ...base.lens, blur: 12 };
+      const knob = compositor.register({ canvas: createStub2dCanvas().canvas });
+
+      knob.update({ ...base, lens: blurry });
+      compositor.flush();
+      expect(drawKinds).not.toContain("blur");
+      expect(lastUniform(uniformCalls, "u_sceneUv")).toEqual([1, 1, 0, 0]);
+
+      // The same draw as a lens is blurred.
+      compositor
+        .register({ canvas: createStub2dCanvas().canvas })
+        .update({ ...base, lens: blurry, thumb: undefined });
+      compositor.flush();
+      expect(drawKinds).toContain("blur");
+      compositor.destroy();
+    });
+
+    it("keeps its scene while the lens lifts and moves over it: one upload for any number of frames", () => {
+      const { compositor, texImages } = setup(false);
+      const target = createStub2dCanvas();
+      const knob = compositor.register({ canvas: target.canvas });
+      for (let frame = 0; frame <= 6; frame += 1) {
+        knob.update(
+          thumbInput({
+            thumb: { ...thumb, lift: frame / 6 },
+            geometry: { left: 35 + frame * 3, top: 23.5, width: 50 + frame, height: 33, radius: 16.5 },
+            viewport: { left: 18 + frame * 3, top: 6, width: 84 + frame, height: 67 },
+          }),
+        );
+        compositor.flush();
+      }
+      expect(target.drawImageCalls).toHaveLength(7);
+      expect(sceneUploads(texImages)).toHaveLength(1);
+
+      knob.update(thumbInput({ sceneKey: "changed" }));
+      compositor.flush();
+      expect(sceneUploads(texImages)).toHaveLength(2);
+      compositor.destroy();
+    });
+
+    it("sends the thumb's state to its program, and none of the map's uniforms", () => {
+      const { compositor, uniformCalls } = setup(false);
+      compositor
+        .register({ canvas: createStub2dCanvas().canvas })
+        .update(thumbInput({ thumb: { ...thumb, kind: "slider", lift: 0.25, alpha: 0.75 } }));
+      compositor.flush();
+
+      const sent = uniformCalls.filter((call) => call.program?.kind === "thumb");
+      expect(lastUniform(sent, "u_state")).toEqual([0.25, 0.75, 0, 0]);
+      expect(lastUniform(sent, "u_box")).toEqual([60, 40, 25, 16.5]);
+      expect(lastUniform(sent, "u_viewportOrigin")).toEqual([18, 6]);
+      const names = new Set(sent.map((call) => call.name));
+      for (const name of ["u_map", "u_lensOrigin", "u_lensSize", "u_ratio", "u_chromaScale", "u_radius"]) {
+        expect(names.has(name), name).toBe(false);
+      }
+      compositor.destroy();
+    });
+
+    it("shares the one neutral map among every thumb on the page", () => {
+      const { compositor, texImages } = setup(false);
+      for (let i = 0; i < 4; i += 1) {
+        compositor
+          .register({ canvas: createStub2dCanvas().canvas })
+          .update(thumbInput({ sceneKey: `k${i}` }));
+      }
+      compositor.flush();
+      // At most the one-texel upload, once.
+      expect(dataUploads(texImages).length).toBeLessThanOrEqual(1);
+      compositor.destroy();
+    });
   });
 });
