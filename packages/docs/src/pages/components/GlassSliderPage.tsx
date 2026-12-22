@@ -25,6 +25,13 @@ const PROP_ROWS: PropRow[] = [
   { name: "trackHeight", type: "number", defaultValue: "size preset", description: "Height of the slider track." },
   { name: "disabled", type: "boolean", defaultValue: "false", description: "Disables the slider." },
   { name: "glassLens", type: "Partial<LensParams>", description: "Glass lens tuning for the thumb node." },
+  {
+    name: "thumbLook",
+    type: '"classic" | "lens" | GlassThumbLookSettings',
+    defaultValue: '"classic"',
+    description:
+      "How the thumb looks while pressed. \"lens\" lifts it into a lens that bends what is under it at the rim, inside a dark hairline with a lit edge and a shadow. A settings object replaces the lens look's numbers (tune them in the playground's look lab, #look).",
+  },
   { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Dynamic tint forwarded to the glass thumb node." },
   { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Frosted background blur in px for the glass thumb surface." },
   { name: "engineMode", type: "LiquidGlassEngineMode", defaultValue: '"auto"', description: "Engine mode forwarded to liquid-glass." },
@@ -52,6 +59,21 @@ const SizeLabel = styled.span`
   color: rgba(17, 17, 17, 0.54);
   font-size: 12px;
   font-weight: 650;
+`;
+
+const LensScene = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 26px;
+  flex-wrap: wrap;
+  min-height: 220px;
+  padding: 24px;
+  /* The thumbs find this picture themselves and refract it. */
+  background-image: url(/images/rinaldo-armida.jpg);
+  background-position: center;
+  background-size: cover;
+  border-radius: 8px;
 `;
 
 const CodeBlock = styled.pre`
@@ -112,6 +134,18 @@ export default function GlassSliderPage() {
             trackColor="rgba(124, 58, 237, 0.18)"
           />
         </PreviewContainer>
+      </div>
+
+      <div>
+        <h2>Lens look</h2>
+        <p>
+          Opt in with thumbLook=&quot;lens&quot;. Press and hold a thumb: on the left the classic look, on
+          the right the lens. Nothing changes for a control that does not set the prop.
+        </p>
+        <LensScene>
+          <GlassSlider defaultValue={58} size="lg" />
+          <GlassSlider defaultValue={58} size="lg" thumbLook="lens" />
+        </LensScene>
       </div>
 
       <div>

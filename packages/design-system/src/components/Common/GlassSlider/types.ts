@@ -8,6 +8,7 @@ import type {
   LiquidGlassEngineMode,
 } from "liquid-glass";
 import type { GlassBackdrop } from "../../../lib/backdrop";
+import type { GlassThumbLook } from "../../../lib/thumbLook";
 import type { GlassComponentSize } from "../sizes";
 
 export interface GlassSliderProps extends Omit<
@@ -57,6 +58,14 @@ export interface GlassSliderProps extends Omit<
   value?: number;
   /** Glass lens tuning for the thumb node. */
   glassLens?: Partial<LensParams>;
+  /**
+   * How the thumb looks while pressed. "classic" (default) is the clear
+   * swollen pill; "lens" lifts it into a lens that draws what is under it
+   * smaller, inside a dark hairline with a lit edge and a shadow. A settings
+   * object is the lens look with its numbers replaced (see `GlassThumbLook`).
+   * `glassLens` and `glassSourceZoom` still override what the look sets.
+   */
+  thumbLook?: GlassThumbLook;
   /** Color used for the filled portion of the slider track. */
   fillColor?: CSSProperties["backgroundColor"];
   /** Color used for the unfilled slider track. */

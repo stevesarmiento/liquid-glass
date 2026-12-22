@@ -55,6 +55,7 @@ import {
   type EffectiveGlassBackdrop,
 } from "../../../lib/backdrop";
 import { glassSourcePad } from "../../../lib/glassSourcePad";
+import { resolveThumbLook } from "../../../lib/thumbLook";
 import { useGlobalCssOnce } from "../../../lib/globalCss";
 import { safeReleasePointerCapture, safeSetPointerCapture } from "../../../lib/pointer";
 import useGlassTheme from "../../../hooks/useGlassTheme";
@@ -77,7 +78,7 @@ const GlassSlider = ({
   active,
   className,
   glassBackdrop,
-  glassSourceZoom = 1,
+  glassSourceZoom: glassSourceZoomProp,
   controlHeight,
   defaultValue,
   disabled = false,
@@ -106,6 +107,7 @@ const GlassSlider = ({
   sliderWidth,
   step,
   style,
+  thumbLook,
   trackColor,
   trackHeight,
   value,
@@ -153,8 +155,15 @@ const GlassSlider = ({
   const sizePreset = GLASS_SLIDER_SIZE_PRESETS[size];
   // Size presets carry the full per-tier optics (derived from
   // SLIDER_OPTICS_PROFILE in sizes.ts); glassLens overrides on top.
+  // A thumb look is sized for the pressed thumb; without one nothing is added.
+  const look = resolveThumbLook(thumbLook, "slider", {
+    width: (glassLens?.width ?? sizePreset.lens.width) * glassMotion.SLIDER_ACTIVE_LENS_SCALE,
+    height: (glassLens?.height ?? sizePreset.lens.height) * glassMotion.SLIDER_ACTIVE_LENS_SCALE,
+  });
+  const glassSourceZoom = glassSourceZoomProp ?? look?.sourceZoom ?? 1;
   const lens = {
     ...sizePreset.lens,
+    ...look?.lens,
     ...glassLens,
   };
   const isGlassActive = !disabled && (isDragging || keyboardPress.pressed);
@@ -462,6 +471,7 @@ const GlassSlider = ({
           "--lgds-slider-track-bg": resolvedTrackColor,
           "--lgds-slider-text": theme.component.text,
           "--lgds-slider-muted": theme.component.textMuted,
+          ...look?.style,
           ...style,
         } as CSSProperties
       }

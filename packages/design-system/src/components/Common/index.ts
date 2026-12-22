@@ -20,3 +20,10 @@ export {
 } from "./sizes";
 export type { GlassComponentSize } from "./sizes";
 export type { GlassPressHighlight } from "./press";
+export { GLASS_THUMB_LENS_LOOKS, resolveThumbLook, thumbLookSettings } from "../../lib/thumbLook";
+export type {
+  GlassThumbKind,
+  GlassThumbLook,
+  GlassThumbLookSettings,
+  ResolvedThumbLook,
+} from "../../lib/thumbLook";
