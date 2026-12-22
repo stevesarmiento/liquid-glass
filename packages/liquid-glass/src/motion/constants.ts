@@ -8,6 +8,14 @@
 import type { SpringConfig } from "./spring";
 
 // --- Springs ---------------------------------------------------------------
+//
+// The spring values are fitted to the motion the earlier frame-stepped
+// integrator gave at 60 Hz; the springs are now solved exactly, so every
+// refresh rate gets that motion. At 120 Hz the earlier integrator ran a
+// slightly looser spring (track 724.5 / 45.69, release 408.8 / 17.17, open
+// 357.8 / 26.78, close 495.3 / 39.98): within half a pixel of the 60 Hz
+// motion on a 10 px release, the bounce overshooting 22.9% instead of 21.4%.
+// Those are the numbers to put here if the 120 Hz feel is ever preferred.
 
 /**
  * Spring used while the material is being pulled: stiff and all but
