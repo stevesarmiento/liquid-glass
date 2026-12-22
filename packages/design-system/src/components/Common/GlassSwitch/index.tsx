@@ -88,6 +88,7 @@ const GlassSwitch = ({
   onBlur,
   onChange,
   onCheckedChange,
+  onClick,
   onKeyDown,
   onKeyUp,
   onLostPointerCapture,
@@ -116,7 +117,8 @@ const GlassSwitch = ({
   const gestureRef = useRef<GlassSwitchGesture | null>(null);
   if (gestureRef.current === null) gestureRef.current = createGlassSwitchGesture();
   const gesture = gestureRef.current;
-  const skipDispatchedChangeRef = useRef(false);
+  // True while the hidden checkbox is being clicked on the user's behalf.
+  const mirroringRef = useRef(false);
   const isControlled = checked !== undefined;
   const [uncontrolledChecked, setUncontrolledChecked] = useState(defaultChecked);
   const [controlSize, setControlSize] = useState({ height: 0, width: 0 });
@@ -312,18 +314,27 @@ const GlassSwitch = ({
     if (disabled || !materialDeformation) deformation.cancel();
   }, [deformation, disabled, materialDeformation]);
 
-  const updateHiddenInput = (nextChecked: boolean) => {
+  /**
+   * Passes a toggle made on the visible control to the hidden checkbox, by
+   * clicking it. A click is the only thing React turns into `onChange` for a
+   * checkbox (a dispatched "change" event is ignored, which left `onChange`
+   * and any `<form onChange>` silent), and it makes the browser fire its own
+   * `input` and `change` events too. The click itself goes no further than
+   * the checkbox: see `handleInputClick`.
+   */
+  const mirrorToHiddenInput = (nextChecked: boolean) => {
     const input = inputRef.current;
-    if (!input) return;
+    if (!input || input.checked === nextChecked) return;
 
-    const checkedSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "checked")?.set;
-    skipDispatchedChangeRef.current = true;
-    checkedSetter?.call(input, nextChecked);
-    input.dispatchEvent(new Event("change", { bubbles: true }));
-    skipDispatchedChangeRef.current = false;
+    mirroringRef.current = true;
+    try {
+      input.click();
+    } finally {
+      mirroringRef.current = false;
+    }
   };
 
-  const applyChecked = (nextChecked: boolean, dispatchChange = false) => {
+  const applyChecked = (nextChecked: boolean) => {
     if (nextChecked === currentChecked) return;
 
     if (!isControlled) {
@@ -331,7 +342,7 @@ const GlassSwitch = ({
     }
 
     onCheckedChange?.(nextChecked);
-    if (dispatchChange) updateHiddenInput(nextChecked);
+    mirrorToHiddenInput(nextChecked);
   };
 
   const getPointerPosition = (clientX: number) => {
@@ -353,11 +364,22 @@ const GlassSwitch = ({
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     const nextChecked = event.currentTarget.checked;
-    if (!skipDispatchedChangeRef.current) {
+    // A mirrored toggle has already been applied and reported.
+    if (!mirroringRef.current) {
       if (!isControlled) setUncontrolledChecked(nextChecked);
       onCheckedChange?.(nextChecked);
     }
     onChange?.(event);
+  };
+
+  const handleInputClick: MouseEventHandler<HTMLInputElement> = (event) => {
+    // The click that mirrors a toggle is not a click anyone made: the tap
+    // has already been seen as a click on the control, so it stops here.
+    if (mirroringRef.current) {
+      event.stopPropagation();
+      return;
+    }
+    onClick?.(event);
   };
 
   const handleControlClick: MouseEventHandler<HTMLButtonElement> = (event) => {
@@ -367,7 +389,7 @@ const GlassSwitch = ({
     }
 
     press.holdRelease();
-    applyChecked(!currentChecked, true);
+    applyChecked(!currentChecked);
   };
 
   const handlePointerDown: PointerEventHandler<HTMLButtonElement> = (event) => {
@@ -403,7 +425,7 @@ const GlassSwitch = ({
 
     if (isDragGesture) {
       event.preventDefault();
-      applyChecked(switchCheckedAt(nextRatio), true);
+      applyChecked(switchCheckedAt(nextRatio));
     }
 
     press.holdRelease();
@@ -557,6 +579,7 @@ const GlassSwitch = ({
         id={inputId}
         onBlur={handleBlur}
         onChange={handleChange}
+        onClick={handleInputClick}
         ref={inputRef}
         tabIndex={-1}
         type="checkbox"

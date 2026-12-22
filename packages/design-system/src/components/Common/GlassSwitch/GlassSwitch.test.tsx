@@ -1,4 +1,4 @@
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -270,6 +270,188 @@ describe("GlassSwitch", () => {
     click();
     expect(onCheckedChange).toHaveBeenLastCalledWith(true);
     expect(control().getAttribute("aria-checked")).toBe("false");
+  });
+
+  describe("onChange", () => {
+    /** What a handler reads off the event, captured while it is being handled. */
+    const reads: Array<{ type: string; checked: boolean; name: string; isInput: boolean }> = [];
+    const onChange = vi.fn((event: React.ChangeEvent<HTMLInputElement>) => {
+      reads.push({
+        type: event.type,
+        checked: event.target.checked,
+        name: event.target.name,
+        isInput: event.target === checkbox() && event.currentTarget === checkbox(),
+      });
+    });
+
+    beforeEach(() => {
+      reads.length = 0;
+      onChange.mockClear();
+    });
+
+    it("a tap calls it once, with the checkbox already holding the new state", () => {
+      const onCheckedChange = vi.fn();
+      render(<GlassSwitch name="alerts" onChange={onChange} onCheckedChange={onCheckedChange} />);
+
+      click();
+      expect(reads).toEqual([{ type: "change", checked: true, name: "alerts", isInput: true }]);
+      expect(onCheckedChange).toHaveBeenCalledTimes(1);
+      expect(onCheckedChange).toHaveBeenLastCalledWith(true);
+
+      click();
+      expect(reads).toHaveLength(2);
+      expect(reads[1].checked).toBe(false);
+      expect(onCheckedChange).toHaveBeenCalledTimes(2);
+      expect(onCheckedChange).toHaveBeenLastCalledWith(false);
+    });
+
+    it("a drag across the track calls it once; a drag that ends where it began does not", () => {
+      render(<GlassSwitch onChange={onChange} />);
+      pointer(control(), "pointerdown", xAt(0));
+      pointer(control(), "pointermove", xAt(1));
+      pointer(control(), "pointerup", xAt(1));
+      click();
+      expect(reads.map((read) => read.checked)).toEqual([true]);
+
+      pointer(control(), "pointerdown", xAt(1));
+      pointer(control(), "pointermove", xAt(0.2));
+      pointer(control(), "pointermove", xAt(1));
+      pointer(control(), "pointerup", xAt(1));
+      click();
+      expect(onChange).toHaveBeenCalledTimes(1);
+    });
+
+    it("works as the only handler of a controlled switch", () => {
+      function Controlled() {
+        const [on, setOn] = useState(false);
+        return <GlassSwitch checked={on} onChange={(event) => setOn(event.target.checked)} />;
+      }
+      render(<Controlled />);
+      click();
+      expect(control().getAttribute("aria-checked")).toBe("true");
+      expect(checkbox().checked).toBe(true);
+      click();
+      expect(control().getAttribute("aria-checked")).toBe("false");
+      expect(checkbox().checked).toBe(false);
+    });
+
+    it("a controlled switch that is not updated keeps its checkbox on the given state", () => {
+      render(<GlassSwitch checked={false} onChange={onChange} />);
+      click();
+      expect(reads.map((read) => read.checked)).toEqual([true]);
+      expect(control().getAttribute("aria-checked")).toBe("false");
+      expect(checkbox().checked).toBe(false);
+
+      // Still off, so the next tap asks for on again.
+      click();
+      expect(reads.map((read) => read.checked)).toEqual([true, true]);
+      expect(checkbox().checked).toBe(false);
+    });
+
+    it("the checkbox fires the browser's own input and change events, once each", () => {
+      render(<GlassSwitch />);
+      const seen: string[] = [];
+      for (const type of ["input", "change"]) {
+        host.addEventListener(type, (event) => {
+          seen.push(`${event.type}:${(event.target as HTMLInputElement).checked}`);
+        });
+      }
+      click();
+      expect(seen).toEqual(["input:true", "change:true"]);
+    });
+
+    it("an onChange on a form around it hears the toggle", () => {
+      const onFormChange = vi.fn();
+      render(
+        <form onChange={onFormChange}>
+          <GlassSwitch name="alerts" />
+        </form>,
+      );
+      click();
+      expect(onFormChange).toHaveBeenCalledTimes(1);
+      expect((onFormChange.mock.calls[0][0].target as HTMLInputElement).name).toBe("alerts");
+    });
+
+    it("a tap is still one click to everything around the switch", () => {
+      const onParentClick = vi.fn();
+      const onInputClick = vi.fn();
+      render(
+        <div onClick={onParentClick}>
+          <GlassSwitch onChange={onChange} onClick={onInputClick} />
+        </div>,
+      );
+      const documentClicks: EventTarget[] = [];
+      const listener = (event: Event) => documentClicks.push(event.target!);
+      document.addEventListener("click", listener);
+      click();
+      document.removeEventListener("click", listener);
+
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onParentClick).toHaveBeenCalledTimes(1);
+      expect(onParentClick.mock.calls[0][0].target).toBe(control());
+      expect(documentClicks).toEqual([control()]);
+      // The hidden checkbox was not clicked by anyone.
+      expect(onInputClick).not.toHaveBeenCalled();
+    });
+
+    it("a click on the hidden checkbox itself still toggles, and reaches its onClick", () => {
+      const onCheckedChange = vi.fn();
+      const onInputClick = vi.fn();
+      const onParentClick = vi.fn();
+      render(
+        <div onClick={onParentClick}>
+          <GlassSwitch onChange={onChange} onCheckedChange={onCheckedChange} onClick={onInputClick} />
+        </div>,
+      );
+      act(() => checkbox().click());
+      expect(onInputClick).toHaveBeenCalledTimes(1);
+      expect(onParentClick).toHaveBeenCalledTimes(1);
+      expect(reads.map((read) => read.checked)).toEqual([true]);
+      expect(onCheckedChange).toHaveBeenCalledTimes(1);
+      expect(onCheckedChange).toHaveBeenLastCalledWith(true);
+      expect(control().getAttribute("aria-checked")).toBe("true");
+
+      // And after a tap on the control, which clicks the checkbox itself.
+      click();
+      act(() => checkbox().click());
+      expect(onInputClick).toHaveBeenCalledTimes(2);
+      expect(reads.map((read) => read.checked)).toEqual([true, false, true]);
+      expect(onCheckedChange.mock.calls).toEqual([[true], [false], [true]]);
+      expect(control().getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("onCheckedChange is told first, then onChange", () => {
+      const order: string[] = [];
+      render(
+        <GlassSwitch
+          onChange={() => order.push("onChange")}
+          onCheckedChange={() => order.push("onCheckedChange")}
+        />,
+      );
+      click();
+      expect(order).toEqual(["onCheckedChange", "onChange"]);
+    });
+
+    it("a checkbox that already holds the new state is left alone, not toggled back", () => {
+      render(<GlassSwitch defaultChecked onChange={onChange} />);
+      // Out of step with the switch (a form reset does this).
+      checkbox().checked = false;
+      click();
+      expect(control().getAttribute("aria-checked")).toBe("false");
+      expect(checkbox().checked).toBe(false);
+      expect(reads).toEqual([]);
+
+      click();
+      expect(reads.map((read) => read.checked)).toEqual([true]);
+      expect(checkbox().checked).toBe(true);
+    });
+
+    it("is not called while disabled", () => {
+      render(<GlassSwitch disabled onChange={onChange} />);
+      click();
+      expect(onChange).not.toHaveBeenCalled();
+      expect(checkbox().checked).toBe(false);
+    });
   });
 
   it("does nothing while disabled", () => {
