@@ -2,7 +2,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import GlassSwitch from "./index";
+import GlassSwitch from "./Classic";
 import { GLASS_SWITCH_SIZE_PRESETS } from "../sizes";
 
 /**

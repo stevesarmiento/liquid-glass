@@ -2,7 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import GlassSlider from "./index";
+import GlassSlider from "./Classic";
 import { GLASS_SLIDER_SIZE_PRESETS } from "../sizes";
 
 /**
