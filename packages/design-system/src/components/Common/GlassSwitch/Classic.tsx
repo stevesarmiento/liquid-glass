@@ -52,7 +52,6 @@ import {
   type EffectiveGlassBackdrop,
 } from "../../../lib/backdrop";
 import { glassSourcePad } from "../../../lib/glassSourcePad";
-import { resolveThumbLook } from "../../../lib/thumbLook";
 import { useGlobalCssOnce } from "../../../lib/globalCss";
 import { safeReleasePointerCapture, safeSetPointerCapture } from "../../../lib/pointer";
 import useGlassTheme from "../../../hooks/useGlassTheme";
@@ -72,7 +71,7 @@ const SwitchVisual = ({ inert = false }: { inert?: boolean }) => (
 const GlassSwitch = ({
   active,
   glassBackdrop,
-  glassSourceZoom: glassSourceZoomProp,
+  glassSourceZoom = 1,
   checked,
   className,
   controlHeight,
@@ -100,7 +99,6 @@ const GlassSwitch = ({
   size = "md",
   style,
   switchWidth,
-  thumbLook,
   trackColor,
   trackHeight,
   ...props
@@ -136,15 +134,8 @@ const GlassSwitch = ({
   const sizePreset = GLASS_SWITCH_SIZE_PRESETS[size];
   const trackInsetX = sizePreset.trackInsetX;
   const thumbInsetX = sizePreset.thumbInsetX;
-  // A thumb look is sized for the pressed thumb; without one nothing is added.
-  const look = resolveThumbLook(thumbLook, "switch", {
-    width: (glassLens?.width ?? sizePreset.lens.width) * glassMotion.SWITCH_ACTIVE_LENS_SCALE_X,
-    height: (glassLens?.height ?? sizePreset.lens.height) * glassMotion.SWITCH_ACTIVE_LENS_SCALE_Y,
-  });
-  const glassSourceZoom = glassSourceZoomProp ?? look?.sourceZoom ?? 1;
   const lens = {
     ...sizePreset.lens,
-    ...look?.lens,
     ...glassLens,
   };
   // The press state machine (pressed + post-release hold) comes from the
@@ -493,7 +484,6 @@ const GlassSwitch = ({
           "--lgds-switch-track-inset-x": `${trackInsetX}px`,
           "--lgds-switch-text": theme.component.text,
           "--lgds-switch-muted": theme.component.textMuted,
-          ...look?.style,
           ...style,
         } as CSSProperties
       }

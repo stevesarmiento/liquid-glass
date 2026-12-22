@@ -17,8 +17,6 @@ export const SliderContainer = styled.label<{
   --lgds-slider-fill-bg: #1a88f8;
   --lgds-slider-text: #2b2f43;
   --lgds-slider-muted: rgba(43, 47, 67, 0.58);
-  /* What the thumb sits on: the filled part of the track. */
-  --lgds-thumb-accent: var(--lgds-slider-fill-bg);
 
   display: grid;
   gap: 8px;
@@ -159,12 +157,10 @@ export const Lens = styled.span<{ $active?: boolean }>`
   }
 
   &::after {
-    box-shadow: var(
-      --lgds-thumb-inner,
+    box-shadow:
       inset 1px 0 0 rgba(59, 130, 246, 0.44),
       inset -1px 0 0 rgba(100, 116, 139, 0.14),
-      inset 0 0 0 1px rgba(148, 163, 184, 0.18)
-    );
+      inset 0 0 0 1px rgba(148, 163, 184, 0.18);
   }
 
   ${({ $active }) =>
@@ -173,8 +169,7 @@ export const Lens = styled.span<{ $active?: boolean }>`
       overflow: hidden;
       background: transparent;
       border-color: transparent;
-      /* The hairline and the shadow of a thumb look; none without one. */
-      box-shadow: var(--lgds-thumb-outer, none);
+      box-shadow: none;
       transform: scale(1.14);
 
       &::before,
@@ -267,20 +262,14 @@ export const sliderGlobalCss = `
     position: absolute;
     inset: 0;
     z-index: 2;
-    /* A thumb look (lib/thumbLook.ts) replaces these three; without one the
-       fallbacks are the classic values. */
-    background: var(
-      --lgds-thumb-surface-bg,
+    background:
       radial-gradient(ellipse var(--lg-glass-highlight-width) var(--lg-glass-highlight-height) at var(--lg-glass-highlight-x) var(--lg-glass-highlight-y), var(--lg-glass-highlight) 0%, var(--lg-glass-highlight) var(--lg-glass-highlight-core), transparent var(--lg-glass-highlight-spread)),
-      var(--lg-glass-bg)
-    );
-    border-color: var(--lgds-thumb-surface-border, var(--lg-glass-border));
-    box-shadow: var(
-      --lgds-thumb-surface-shadow,
+      var(--lg-glass-bg);
+    border-color: var(--lg-glass-border);
+    box-shadow:
       0 10px 28px var(--lg-glass-shadow),
       inset 0 1px 0 var(--lg-glass-highlight),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.16)
-    );
+      inset 0 -1px 0 rgba(0, 0, 0, 0.16);
     backdrop-filter: blur(var(--lg-glass-surface-blur)) saturate(var(--lg-glass-saturation));
     -webkit-backdrop-filter: blur(var(--lg-glass-surface-blur)) saturate(var(--lg-glass-saturation));
   }

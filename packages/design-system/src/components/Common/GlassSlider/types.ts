@@ -8,7 +8,7 @@ import type {
   LiquidGlassEngineMode,
 } from "liquid-glass";
 import type { GlassBackdrop } from "../../../lib/backdrop";
-import type { GlassThumbLook } from "../../../lib/thumbLook";
+import type { GlassThumbLookProp } from "../../../lib/thumbLook";
 import type { GlassComponentSize } from "../sizes";
 
 export interface GlassSliderProps extends Omit<
@@ -59,13 +59,18 @@ export interface GlassSliderProps extends Omit<
   /** Glass lens tuning for the thumb node. */
   glassLens?: Partial<LensParams>;
   /**
-   * How the thumb looks while pressed. "classic" (default) is the clear
-   * swollen pill; "lens" lifts it into a lens that draws what is under it
-   * smaller, inside a dark hairline with a lit edge and a shadow. A settings
-   * object is the lens look with its numbers replaced (see `GlassThumbLook`).
-   * `glassLens` and `glassSourceZoom` still override what the look sets.
+   * How the thumb looks. "lens" (default): a white thumb that lifts into a
+   * clear lens while it is held, drawn and moved the way unzoid/liquid-glass
+   * does it. A settings object is that look with numbers replaced (see
+   * `GlassThumbLookOptions`). "classic" is the look from before: a clear
+   * pill over a displacement map.
+   *
+   * With the lens look, `glassLens` only gives the resting thumb's `width`
+   * and `height`, and `glassSourceZoom`, `glassSurfaceBlur`, `glassTint`,
+   * `materialDeformation`, `materialLag` and `engineMode` do nothing: they
+   * tune the classic look.
    */
-  thumbLook?: GlassThumbLook;
+  thumbLook?: GlassThumbLookProp;
   /** Color used for the filled portion of the slider track. */
   fillColor?: CSSProperties["backgroundColor"];
   /** Color used for the unfilled slider track. */

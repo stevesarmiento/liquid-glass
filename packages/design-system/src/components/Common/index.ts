@@ -20,10 +20,8 @@ export {
 } from "./sizes";
 export type { GlassComponentSize } from "./sizes";
 export type { GlassPressHighlight } from "./press";
-export { GLASS_THUMB_LENS_LOOKS, resolveThumbLook, thumbLookSettings } from "../../lib/thumbLook";
-export type {
-  GlassThumbKind,
-  GlassThumbLook,
-  GlassThumbLookSettings,
-  ResolvedThumbLook,
-} from "../../lib/thumbLook";
+export { resolveThumbLook, surfaceAppearance } from "../../lib/thumbLook";
+export type { GlassThumbLookOptions, GlassThumbLookProp } from "../../lib/thumbLook";
+// The look's numbers and their defaults live in liquid-glass.
+export { GLASS_THUMB_LOOK_KEYS, glassThumbLook } from "liquid-glass";
+export type { GlassThumbAppearance, GlassThumbKind, GlassThumbLook, GlassThumbLookKey } from "liquid-glass";
