@@ -1,0 +1,264 @@
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import {
+  GlassSlider,
+  GlassSwitch,
+  type GlassComponentSize,
+  type GlassThumbKind,
+  type GlassThumbLook,
+} from "@liquid-glass/design-system";
+
+import { PerfOverlay } from "../components/PerfOverlay";
+import {
+  LOOK_CONTROL_GROUPS,
+  LOOK_KINDS,
+  changedLookKeys,
+  clampLookValue,
+  defaultLookLabSettings,
+  formatLookSettings,
+  parseLookLabSettings,
+  type LookLabSettings,
+} from "./lookLabSettings";
+import "./lookLab.css";
+
+const STORAGE_KEY = "liquid-glass-look-lab";
+
+type BackdropId = "painting" | "portrait" | "landscape" | "light" | "dark";
+
+const flat = (color: string): CSSProperties =>
+  ({ background: color, "--lgds-source-bg": color }) as CSSProperties;
+
+const BACKDROPS: Array<{ id: BackdropId; label: string; style: CSSProperties }> = [
+  { id: "painting", label: "Painting", style: { backgroundImage: "url(/images/rinaldo-armida.jpg)" } },
+  {
+    id: "landscape",
+    label: "Landscape",
+    style: { backgroundImage: "url(/images/photo-1452570053594-1b985d6ea890.jpeg)" },
+  },
+  { id: "portrait", label: "Photo", style: { backgroundImage: "url(/images/IMG_5299.jpeg)" } },
+  // No picture to refract: the thumbs are told the colour they sit on.
+  { id: "light", label: "Light", style: flat("#f4f5f7") },
+  { id: "dark", label: "Dark", style: flat("#15171c") },
+];
+
+const SIZES: GlassComponentSize[] = ["sm", "md", "lg", "xl"];
+const CLASSIC: Record<GlassThumbKind, GlassThumbLook> = { switch: "classic", slider: "classic" };
+
+function readStored(): LookLabSettings {
+  try {
+    return parseLookLabSettings(window.localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return defaultLookLabSettings();
+  }
+}
+
+function Column({
+  title,
+  note,
+  looks,
+  size,
+  held,
+}: {
+  title: string;
+  note: string;
+  looks: Record<GlassThumbKind, GlassThumbLook>;
+  size: GlassComponentSize;
+  held: boolean;
+}) {
+  const [checked, setChecked] = useState(true);
+  const [value, setValue] = useState(58);
+  return (
+    <section className="lookColumn">
+      <header>
+        <strong>{title}</strong>
+        <span>{note}</span>
+      </header>
+      <div className="lookControl">
+        <GlassSwitch
+          active={held || undefined}
+          aria-label={`${title} switch`}
+          checked={checked}
+          fillColor="#34c759"
+          onCheckedChange={setChecked}
+          size={size}
+          thumbLook={looks.switch}
+        />
+      </div>
+      <div className="lookControl">
+        <GlassSlider
+          active={held || undefined}
+          aria-label={`${title} slider`}
+          onValueChange={setValue}
+          size={size}
+          thumbLook={looks.slider}
+          value={value}
+        />
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Look lab: the classic thumb and the lens thumb side by side over the same
+ * backdrop, with every number of the lens look on a slider. What is tuned
+ * here is `GLASS_THUMB_LENS_LOOKS` in the design system; "Copy" gives the
+ * snippet to paste back.
+ */
+export function LookLab() {
+  const [settings, setSettings] = useState<LookLabSettings>(readStored);
+  const [kind, setKind] = useState<GlassThumbKind>("switch");
+  const [backdrop, setBackdrop] = useState<BackdropId>("painting");
+  const [size, setSize] = useState<GlassComponentSize>("lg");
+  const [held, setHeld] = useState(true);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    } catch {
+      // Private mode: the settings just do not persist.
+    }
+  }, [settings]);
+
+  const snippet = useMemo(() => formatLookSettings(kind, settings[kind]), [kind, settings]);
+  const changes = changedLookKeys(kind, settings[kind]).length;
+  const activeBackdrop = BACKDROPS.find((entry) => entry.id === backdrop) ?? BACKDROPS[0];
+
+  const copy = () => {
+    void navigator.clipboard?.writeText(snippet).then(
+      () => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1200);
+      },
+      () => undefined,
+    );
+  };
+
+  return (
+    <div className="lookLab">
+      <main className={backdrop === "dark" ? "lookStage dark" : "lookStage"} style={activeBackdrop.style}>
+        <nav className="lookBar">
+          <a href="#">← Playground</a>
+          <div className="lookPicker" role="radiogroup" aria-label="Backdrop">
+            {BACKDROPS.map((entry) => (
+              <button
+                aria-checked={entry.id === backdrop}
+                className={entry.id === backdrop ? "active" : ""}
+                key={entry.id}
+                onClick={() => setBackdrop(entry.id)}
+                role="radio"
+                type="button"
+              >
+                {entry.label}
+              </button>
+            ))}
+          </div>
+          <div className="lookPicker" role="radiogroup" aria-label="Size">
+            {SIZES.map((entry) => (
+              <button
+                aria-checked={entry === size}
+                className={entry === size ? "active" : ""}
+                key={entry}
+                onClick={() => setSize(entry)}
+                role="radio"
+                type="button"
+              >
+                {entry}
+              </button>
+            ))}
+          </div>
+          <label className="lookToggle">
+            <input checked={held} onChange={(event) => setHeld(event.target.checked)} type="checkbox" />
+            Hold pressed
+          </label>
+        </nav>
+        <div className="lookColumns">
+          {/* Keyed by backdrop: the controls look for the picture behind them when they mount. */}
+          <Column
+            held={held}
+            key={`classic-${backdrop}`}
+            looks={CLASSIC}
+            note="what ships today"
+            size={size}
+            title="Classic"
+          />
+          <Column
+            held={held}
+            key={`lens-${backdrop}`}
+            looks={settings}
+            note="the settings on the right"
+            size={size}
+            title="Lens"
+          />
+        </div>
+        <PerfOverlay />
+      </main>
+      <aside className="lookPanel">
+        <header>
+          <h1>Lens look</h1>
+          <p>
+            Lengths are shares of the pressed thumb&rsquo;s short side, so one set of numbers fits every size.
+          </p>
+          <div className="lookPicker lookKinds" role="radiogroup" aria-label="Control">
+            {LOOK_KINDS.map((entry) => (
+              <button
+                aria-checked={entry === kind}
+                className={entry === kind ? "active" : ""}
+                key={entry}
+                onClick={() => setKind(entry)}
+                role="radio"
+                type="button"
+              >
+                {entry}
+              </button>
+            ))}
+          </div>
+        </header>
+        {LOOK_CONTROL_GROUPS.map((group) => (
+          <fieldset key={group.title}>
+            <legend>{group.title}</legend>
+            {group.controls.map((control) => (
+              <label className="lookRow" key={control.key} title={control.hint}>
+                <span>{control.label}</span>
+                <input
+                  aria-label={control.label}
+                  max={control.max}
+                  min={control.min}
+                  onChange={(event) =>
+                    setSettings((current) => ({
+                      ...current,
+                      [kind]: {
+                        ...current[kind],
+                        [control.key]: clampLookValue(kind, control.key, Number(event.target.value)),
+                      },
+                    }))
+                  }
+                  step={control.step}
+                  type="range"
+                  value={settings[kind][control.key]}
+                />
+                <output>{settings[kind][control.key]}</output>
+              </label>
+            ))}
+          </fieldset>
+        ))}
+        <footer>
+          <pre>{snippet}</pre>
+          <div className="lookActions">
+            <button onClick={copy} type="button">
+              {copied ? "Copied" : "Copy"}
+            </button>
+            <button
+              disabled={changes === 0}
+              onClick={() =>
+                setSettings((current) => ({ ...current, [kind]: defaultLookLabSettings()[kind] }))
+              }
+              type="button"
+            >
+              Reset{changes > 0 ? ` (${changes})` : ""}
+            </button>
+          </div>
+        </footer>
+      </aside>
+    </div>
+  );
+}
