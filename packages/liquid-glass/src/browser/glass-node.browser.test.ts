@@ -8,6 +8,7 @@ import { GlassNode } from "../react/GlassNode";
 import type { GlassCanvasSource } from "../render/cpu/local-canvas";
 import { preloadLiquidGlass } from "../scene/preload";
 import { resetGlassQualityForTests, setGlassQualityOverride } from "../scene/quality";
+import { glassThumbLook, type GlassThumbLens } from "../thumb";
 import { makeScene } from "./fixtures";
 import { diffPixels, readCanvas } from "./pixels";
 
@@ -264,5 +265,58 @@ describe("createGlassNode matches the React GlassNode", () => {
     setGlassQualityOverride(null);
     await settled();
     expectSame(pair, true);
+  });
+});
+
+describe("a thumb node while the page is at a lower quality level", () => {
+  const thumb: GlassThumbLens = { kind: "switch", lift: 1, alpha: 1, look: glassThumbLook("switch") };
+  let node: GlassNodeHandle | null = null;
+
+  beforeAll(async () => {
+    await preloadLiquidGlass();
+  });
+
+  afterEach(() => {
+    node?.destroy();
+    node = null;
+    resetGlassQualityForTests();
+  });
+
+  it.each([
+    ["on the GPU", {}],
+    ["on the CPU canvas", { renderer: "canvas" as const }],
+  ])("draws the same lens at every level, %s", async (_name, extra) => {
+    const handle = createGlassNode({ ...BASE, ...extra, thumb });
+    node = handle;
+    handle.element.style.cssText = "position:fixed;left:40px;top:40px";
+    document.body.append(handle.element);
+    await nextFrames(2);
+
+    const canvas = handle.element.querySelector("canvas");
+    if (!canvas) throw new Error("the thumb has no canvas at full quality");
+    const litPixels = (): number => {
+      const { data } = readCanvas(canvas);
+      let lit = 0;
+      for (let i = 3; i < data.length; i += 4) if (data[i] > 0) lit += 1;
+      return lit;
+    };
+    // The thumb's program is built when the first thumb asks for it, in the
+    // background: the draw waits for it.
+    for (let tries = 0; tries < 150 && litPixels() === 0; tries += 1) await nextFrames(2);
+    const full = readCanvas(canvas);
+    expect(litPixels()).toBeGreaterThan(full.data.length / 16);
+
+    for (const level of [1, 2, 3] as const) {
+      setGlassQualityOverride(level);
+      // A press goes on: the lens is asked to draw again at this level.
+      handle.invalidate();
+      await nextFrames(2);
+
+      expect(handle.refracting).toBe(true);
+      expect(handle.element.querySelector("canvas")).toBe(canvas);
+      const diff = diffPixels(full, readCanvas(canvas), 0);
+      expect(diff.sameSize).toBe(true);
+      expect(diff.overTolerance, `level ${level}: ${JSON.stringify(diff.firstBad)}`).toBe(0);
+    }
   });
 });

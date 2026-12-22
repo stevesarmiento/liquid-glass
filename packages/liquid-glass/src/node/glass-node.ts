@@ -77,7 +77,9 @@ export interface GlassNodeOptions {
   /**
    * Take part in the adaptive quality governor: under sustained main-thread
    * pressure the node degrades in steps (smaller maps, then no chroma
-   * separation, then surface only) and recovers. Default true.
+   * separation, then surface only) and recovers. Default true. A `thumb`
+   * takes no part: it has no map and no chroma to give up, and nothing to
+   * show in place of its drawing.
    */
   adaptiveQuality?: boolean;
   /**
@@ -393,7 +395,10 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
       thumb,
     } = state;
 
-    const qualityLevel = adaptiveQuality ? getGlassQualityLevel() : 0;
+    // A thumb has one way to be drawn, and it is cheap (one small pass, no
+    // map): the governor's steps would save nothing until the last, which
+    // would take the thumb away in the middle of a press.
+    const qualityLevel = adaptiveQuality && !thumb ? getGlassQualityLevel() : 0;
     // Quality level 3 is the reduced-transparency fallback: surface chrome
     // and tint, no refraction.
     const reduced = (respectReducedTransparency && reducedTransparency) || qualityLevel >= 3;

@@ -445,6 +445,10 @@ node.flush(); // draw in this frame rather than the next
   squashes with its speed, wobbles when it stops, and stretches when it is
   pulled past an end.
 - Without WebGL2 the same pixels are computed on the CPU.
+- A thumb node takes no part in the adaptive quality governor: it has no
+  map or chroma to give up, so it is drawn the same at every level. Under
+  `prefers-reduced-transparency` it draws nothing (`node.refracting` is
+  false): show the resting thumb instead.
 
 The drawing, the default numbers and the motion are ported from
 [unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (MIT); see

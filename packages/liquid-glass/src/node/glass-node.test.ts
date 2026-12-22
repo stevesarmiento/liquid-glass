@@ -1075,6 +1075,48 @@ describe("createGlassNode", () => {
       expect(webglPaints()).toHaveLength(0);
     });
 
+    it("keeps drawing at every quality level: the governor has nothing of a thumb's to take", () => {
+      const handle = create({ thumb });
+      for (const level of [1, 2, 3] as const) {
+        setGlassQualityOverride(level);
+        flushFrame();
+        handle.update({ thumb: lifted(level / 4) });
+        handle.flush();
+        expect(canvasOf(handle)).not.toBeNull();
+        expect(handle.refracting).toBe(true);
+        expect(lastWebgl().thumb).toEqual(lifted(level / 4));
+      }
+      // One draw at the start, and one for each new lift: a change of level is no reason to draw.
+      expect(webglPaints()).toHaveLength(4);
+    });
+
+    it("a thumb pressed while the page is already at level 3 is drawn all the same", () => {
+      setGlassQualityOverride(3);
+      const handle = create({ thumb });
+      expect(handle.refracting).toBe(true);
+      expect(webglPaints()).toHaveLength(1);
+    });
+
+    it("goes back to the page's quality level when the thumb is taken away", () => {
+      setGlassQualityOverride(3);
+      const handle = create({ thumb });
+      handle.update({ thumb: undefined });
+      flushFrame();
+      expect(handle.refracting).toBe(false);
+      expect(surfaceOf(handle).style.display).toBe("");
+
+      handle.update({ thumb });
+      flushFrame();
+      expect(handle.refracting).toBe(true);
+    });
+
+    it("still gives way to reduced transparency", () => {
+      reduced = true;
+      const handle = create({ thumb });
+      expect(handle.refracting).toBe(false);
+      expect(webglPaints()).toHaveLength(0);
+    });
+
     it("has a scene key that does not depend on where the lens is", () => {
       create({ thumb, sourceZoom: 0.8 });
       expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:0.8");

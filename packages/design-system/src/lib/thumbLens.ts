@@ -246,7 +246,7 @@ export function createThumbLens(
       // Draw in this frame, with the styles written around this call.
       node.flush();
       if (!node.refracting) {
-        // No glass (reduced transparency, or the page is under load): the thumb stays its face.
+        // No glass (reduced transparency): the thumb stays its face.
         setVisible(false);
         return { box, faceOpacity: 1 };
       }
