@@ -149,6 +149,12 @@
   text-align: right;
 }
 
+/* A number that was moved away from the default. */
+.lookRow output.moved {
+  color: #1a88f8;
+  font-weight: 700;
+}
+
 .lookPanel pre {
   padding: 10px;
   margin: 0;

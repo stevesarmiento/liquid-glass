@@ -19,16 +19,16 @@ const PROP_ROWS: PropRow[] = [
   { name: "trackHeight", type: "number", defaultValue: "size preset", description: "Height of the switch track." },
   { name: "active", type: "boolean", description: "Holds the active glass stage for demos or externally controlled interactions." },
   { name: "disabled", type: "boolean", defaultValue: "false", description: "Disables the switch." },
-  { name: "glassLens", type: "Partial<LensParams>", description: "Glass lens tuning for the thumb node." },
+  { name: "glassLens", type: "Partial<LensParams>", description: "With the lens look: the resting thumb's width and height. With the classic look: full lens tuning for the thumb node." },
   {
     name: "thumbLook",
-    type: '"classic" | "lens" | GlassThumbLookSettings',
-    defaultValue: '"classic"',
+    type: '"lens" | "classic" | GlassThumbLookOptions',
+    defaultValue: '"lens"',
     description:
-      "How the thumb looks while pressed. \"lens\" lifts it into a lens that draws what is under it smaller, inside a dark hairline with a lit edge and a shadow. A settings object replaces the lens look's numbers (tune them in the playground's look lab, #look).",
+      "How the thumb looks. \"lens\": a white thumb that lifts into a clear lens while held and pinches what is under it, inside a dark hairline over a soft shadow. A settings object is that look with numbers replaced (tune them in the playground's look lab, #look). \"classic\" is the earlier look: a clear pill over a displacement map.",
   },
-  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Dynamic tint forwarded to the glass thumb node." },
-  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Frosted background blur in px for the glass thumb surface." },
+  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Classic look only. Dynamic tint forwarded to the glass thumb node." },
+  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Classic look only. Frosted background blur in px for the glass thumb surface." },
   { name: "engineMode", type: "LiquidGlassEngineMode", defaultValue: '"auto"', description: "Engine mode forwarded to liquid-glass." },
   { name: "renderer", type: "GlassRendererMode", description: "Renderer mode forwarded to liquid-glass." },
 ];
@@ -90,9 +90,10 @@ export default function GlassSwitchPage() {
         <h1>Glass Switch</h1>
         <p>Boolean control with a draggable glass thumb node powered by the liquid-glass primitives.</p>
         <p>
-          The thumb currently renders single-lens glass through the library's GlassNode primitive;
-          its glass is customizable per instance via the glassLens (lens optics) and glassTint
-          (chrome tint) props.
+          At rest the thumb is white. Press and hold it and it lifts into a clear lens that grows past
+          the track and pinches what is under it; it stretches with its speed and springs back when let go. The look and
+          the motion are ported from unzoid/liquid-glass, and every number of the look can be changed
+          through the thumbLook prop.
         </p>
       </div>
 
@@ -127,14 +128,20 @@ export default function GlassSwitchPage() {
       </div>
 
       <div>
-        <h2>Lens look</h2>
+        <h2>Look</h2>
         <p>
-          Opt in with thumbLook=&quot;lens&quot;. Press and hold a thumb: on the left the classic look, on
-          the right the lens. Nothing changes for a control that does not set the prop.
+          Press and hold a thumb. On the left the default (the lens look), in the middle the same look
+          with a few numbers changed, on the right thumbLook=&quot;classic&quot;, the look from before.
+          The thumbs find the picture behind them and bend it.
         </p>
         <LensScene>
           <GlassSwitch defaultChecked size="lg" />
-          <GlassSwitch defaultChecked size="lg" thumbLook="lens" />
+          <GlassSwitch
+            defaultChecked
+            size="lg"
+            thumbLook={{ growX: 0.6, hairline: 0.6, shadow: 0.3, veil: 0.2 }}
+          />
+          <GlassSwitch defaultChecked size="lg" thumbLook="classic" />
         </LensScene>
       </div>
 
@@ -146,7 +153,13 @@ export default function GlassSwitchPage() {
   defaultChecked
   fillColor="#1a88f8"
   size="md"
-/>`}</CodeBlock>
+/>
+
+// The lens look with some of its numbers changed:
+<GlassSwitch thumbLook={{ growX: 0.6, hairline: 0.6, shadow: 0.3 }} />
+
+// The look from before:
+<GlassSwitch thumbLook="classic" />`}</CodeBlock>
       </div>
 
       <div>

@@ -24,16 +24,16 @@ const PROP_ROWS: PropRow[] = [
   { name: "controlHeight", type: "number", defaultValue: "size preset", description: "Height of the slider interaction area." },
   { name: "trackHeight", type: "number", defaultValue: "size preset", description: "Height of the slider track." },
   { name: "disabled", type: "boolean", defaultValue: "false", description: "Disables the slider." },
-  { name: "glassLens", type: "Partial<LensParams>", description: "Glass lens tuning for the thumb node." },
+  { name: "glassLens", type: "Partial<LensParams>", description: "With the lens look: the resting thumb's width and height. With the classic look: full lens tuning for the thumb node." },
   {
     name: "thumbLook",
-    type: '"classic" | "lens" | GlassThumbLookSettings',
-    defaultValue: '"classic"',
+    type: '"lens" | "classic" | GlassThumbLookOptions',
+    defaultValue: '"lens"',
     description:
-      "How the thumb looks while pressed. \"lens\" lifts it into a lens that bends what is under it at the rim, inside a dark hairline with a lit edge and a shadow. A settings object replaces the lens look's numbers (tune them in the playground's look lab, #look).",
+      "How the thumb looks. \"lens\": a white thumb that lifts into a clear lens while held and bends what is under it at the rim, inside a dark hairline over a soft shadow. A settings object is that look with numbers replaced (tune them in the playground's look lab, #look). \"classic\" is the earlier look: a clear pill over a displacement map.",
   },
-  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Dynamic tint forwarded to the glass thumb node." },
-  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Frosted background blur in px for the glass thumb surface." },
+  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Classic look only. Dynamic tint forwarded to the glass thumb node." },
+  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Classic look only. Frosted background blur in px for the glass thumb surface." },
   { name: "engineMode", type: "LiquidGlassEngineMode", defaultValue: '"auto"', description: "Engine mode forwarded to liquid-glass." },
   { name: "renderer", type: "GlassRendererMode", description: "Renderer mode forwarded to liquid-glass." },
 ];
@@ -62,11 +62,10 @@ const SizeLabel = styled.span`
 `;
 
 const LensScene = styled.div`
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: center;
-  justify-content: space-evenly;
   gap: 26px;
-  flex-wrap: wrap;
   min-height: 220px;
   padding: 24px;
   /* The thumbs find this picture themselves and refract it. */
@@ -74,6 +73,10 @@ const LensScene = styled.div`
   background-position: center;
   background-size: cover;
   border-radius: 8px;
+
+  @media (max-width: 720px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
 `;
 
 const CodeBlock = styled.pre`
@@ -96,9 +99,10 @@ export default function GlassSliderPage() {
         <h1>Glass Slider</h1>
         <p>Range input with a glass thumb node powered by the liquid-glass primitives.</p>
         <p>
-          The thumb currently renders single-lens glass through the library's GlassNode primitive;
-          its glass is customizable per instance via the glassLens (lens optics) and glassTint
-          (chrome tint) props.
+          At rest the thumb is white. Press and hold it and it lifts into a clear lens that grows past
+          the track and bends what is under it at the rim; it stretches with its speed and springs back when let go. The look and
+          the motion are ported from unzoid/liquid-glass, and every number of the look can be changed
+          through the thumbLook prop.
         </p>
       </div>
 
@@ -137,14 +141,20 @@ export default function GlassSliderPage() {
       </div>
 
       <div>
-        <h2>Lens look</h2>
+        <h2>Look</h2>
         <p>
-          Opt in with thumbLook=&quot;lens&quot;. Press and hold a thumb: on the left the classic look, on
-          the right the lens. Nothing changes for a control that does not set the prop.
+          Press and hold a thumb. First the default (the lens look), then the same look with a few
+          numbers changed, then thumbLook=&quot;classic&quot;, the look from before.
+          The thumbs find the picture behind them and bend it.
         </p>
         <LensScene>
           <GlassSlider defaultValue={58} size="lg" />
-          <GlassSlider defaultValue={58} size="lg" thumbLook="lens" />
+          <GlassSlider
+            defaultValue={58}
+            size="lg"
+            thumbLook={{ growX: 0.6, hairline: 0.6, shadow: 0.3, veil: 0.2 }}
+          />
+          <GlassSlider defaultValue={58} size="lg" thumbLook="classic" />
         </LensScene>
       </div>
 
@@ -159,7 +169,13 @@ export default function GlassSliderPage() {
   showValue
   value={value}
   onValueChange={setValue}
-/>`}</CodeBlock>
+/>
+
+// The lens look with some of its numbers changed:
+<GlassSlider thumbLook={{ rimBend: 0.4, dispersion: 0.06 }} />
+
+// The look from before:
+<GlassSlider thumbLook="classic" />`}</CodeBlock>
       </div>
 
       <div>

@@ -3,24 +3,27 @@ import {
   GlassSlider,
   GlassSwitch,
   type GlassComponentSize,
+  type GlassThumbAppearance,
   type GlassThumbKind,
-  type GlassThumbLook,
+  type GlassThumbLookProp,
 } from "@liquid-glass/design-system";
 
 import { PerfOverlay } from "../components/PerfOverlay";
 import {
-  LOOK_CONTROL_GROUPS,
   LOOK_KINDS,
   changedLookKeys,
-  clampLookValue,
   defaultLookLabSettings,
   formatLookSettings,
+  lookControlGroupsFor,
+  lookValue,
   parseLookLabSettings,
+  withLookValue,
   type LookLabSettings,
 } from "./lookLabSettings";
 import "./lookLab.css";
 
-const STORAGE_KEY = "liquid-glass-look-lab";
+// "-2": the first lab stored numbers of another look under the same names.
+const STORAGE_KEY = "liquid-glass-look-lab-2";
 
 type BackdropId = "painting" | "portrait" | "landscape" | "light" | "dark";
 
@@ -41,7 +44,9 @@ const BACKDROPS: Array<{ id: BackdropId; label: string; style: CSSProperties }> 
 ];
 
 const SIZES: GlassComponentSize[] = ["sm", "md", "lg", "xl"];
-const CLASSIC: Record<GlassThumbKind, GlassThumbLook> = { switch: "classic", slider: "classic" };
+const CLASSIC: Record<GlassThumbKind, GlassThumbLookProp> = { switch: "classic", slider: "classic" };
+
+const shown = (value: number): string => String(Math.round(value * 1000) / 1000);
 
 function readStored(): LookLabSettings {
   try {
@@ -60,7 +65,7 @@ function Column({
 }: {
   title: string;
   note: string;
-  looks: Record<GlassThumbKind, GlassThumbLook>;
+  looks: Record<GlassThumbKind, GlassThumbLookProp>;
   size: GlassComponentSize;
   held: boolean;
 }) {
@@ -99,9 +104,9 @@ function Column({
 
 /**
  * Look lab: the classic thumb and the lens thumb side by side over the same
- * backdrop, with every number of the lens look on a slider. What is tuned
- * here is `GLASS_THUMB_LENS_LOOKS` in the design system; "Copy" gives the
- * snippet to paste back.
+ * backdrop, with every number of the lens look on a slider. The numbers are
+ * `GlassThumbLook` (liquid-glass); "Copy" gives the `thumbLook` to paste
+ * into code, holding only what was moved.
  */
 export function LookLab() {
   const [settings, setSettings] = useState<LookLabSettings>(readStored);
@@ -119,8 +124,10 @@ export function LookLab() {
     }
   }, [settings]);
 
-  const snippet = useMemo(() => formatLookSettings(kind, settings[kind]), [kind, settings]);
-  const changes = changedLookKeys(kind, settings[kind]).length;
+  // The look's defaults depend on the surface; the controls work that out the same way.
+  const appearance: GlassThumbAppearance = backdrop === "dark" ? "dark" : "light";
+  const snippet = useMemo(() => formatLookSettings(settings[kind]), [kind, settings]);
+  const changes = changedLookKeys(settings[kind]).length;
   const activeBackdrop = BACKDROPS.find((entry) => entry.id === backdrop) ?? BACKDROPS[0];
 
   const copy = () => {
@@ -177,7 +184,7 @@ export function LookLab() {
             held={held}
             key={`classic-${backdrop}`}
             looks={CLASSIC}
-            note="what ships today"
+            note="the look from before"
             size={size}
             title="Classic"
           />
@@ -185,7 +192,7 @@ export function LookLab() {
             held={held}
             key={`lens-${backdrop}`}
             looks={settings}
-            note="the settings on the right"
+            note="the default, with the settings on the right"
             size={size}
             title="Lens"
           />
@@ -196,7 +203,8 @@ export function LookLab() {
         <header>
           <h1>Lens look</h1>
           <p>
-            Lengths are shares of the pressed thumb&rsquo;s short side, so one set of numbers fits every size.
+            The default look of the switch and the slider. Move a number and it becomes a setting; the rest
+            keep following the surface (light or dark).
           </p>
           <div className="lookPicker lookKinds" role="radiogroup" aria-label="Control">
             {LOOK_KINDS.map((entry) => (
@@ -213,32 +221,40 @@ export function LookLab() {
             ))}
           </div>
         </header>
-        {LOOK_CONTROL_GROUPS.map((group) => (
+        {lookControlGroupsFor(kind).map((group) => (
           <fieldset key={group.title}>
             <legend>{group.title}</legend>
-            {group.controls.map((control) => (
-              <label className="lookRow" key={control.key} title={control.hint}>
-                <span>{control.label}</span>
-                <input
-                  aria-label={control.label}
-                  max={control.max}
-                  min={control.min}
-                  onChange={(event) =>
-                    setSettings((current) => ({
-                      ...current,
-                      [kind]: {
-                        ...current[kind],
-                        [control.key]: clampLookValue(kind, control.key, Number(event.target.value)),
-                      },
-                    }))
-                  }
-                  step={control.step}
-                  type="range"
-                  value={settings[kind][control.key]}
-                />
-                <output>{settings[kind][control.key]}</output>
-              </label>
-            ))}
+            {group.controls.map((control) => {
+              const value = lookValue(kind, appearance, settings[kind], control.key);
+              return (
+                <label className="lookRow" key={control.key} title={control.hint}>
+                  <span>{control.label}</span>
+                  <input
+                    aria-label={control.label}
+                    max={control.max}
+                    min={control.min}
+                    onChange={(event) =>
+                      setSettings((current) => ({
+                        ...current,
+                        [kind]: withLookValue(
+                          kind,
+                          appearance,
+                          current[kind],
+                          control.key,
+                          Number(event.target.value),
+                        ),
+                      }))
+                    }
+                    step="any"
+                    type="range"
+                    value={value}
+                  />
+                  <output className={settings[kind][control.key] === undefined ? "" : "moved"}>
+                    {shown(value)}
+                  </output>
+                </label>
+              );
+            })}
           </fieldset>
         ))}
         <footer>
