@@ -58,7 +58,9 @@
     "bench:engine": "bun run scripts/bench-engine.ts",
     "typecheck": "tsc --noEmit",
     "build:wasm": "wasm-pack build ../../crates/core --target web --out-dir ../../packages/liquid-glass/wasm --out-name liquid_glass_core",
-    "test:wasm": "wasm-pack test --node ../../crates/core"
+    "test:wasm": "wasm-pack test --node ../../crates/core",
+    "check:package": "node scripts/check-package.mjs",
+    "prepack": "node scripts/check-package.mjs"
   },
   "peerDependencies": {
     "react": ">=18"

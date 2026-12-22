@@ -61,6 +61,11 @@ jobs:
       - name: Build
         run: bunx turbo run build
 
+      # Fails if the tarball would be published without its WASM engine, or
+      # with one that no longer matches the TypeScript engine.
+      - name: Check package contents
+        run: bun run check:package
+
       - name: Typecheck
         run: bunx turbo run typecheck
 
