@@ -172,6 +172,73 @@ export const LOOK_CONTROL_GROUPS: LookControlGroup[] = [
       },
     ],
   },
+  // The library's own lens, over the look. Off until one of the amounts is moved off 0.
+  {
+    title: "Our lens: bend",
+    controls: [
+      {
+        key: "scaleX",
+        label: "Scale X",
+        hint: "how far our lens moves what is behind it, sideways (px); negative looks outward",
+        min: -60,
+        max: 60,
+      },
+      { key: "scaleY", label: "Scale Y", hint: "the same, up and down (px)", min: -60, max: 60 },
+      {
+        key: "depth",
+        label: "Depth",
+        hint: "how far in from the edge the bend reaches (px)",
+        min: 0,
+        max: 60,
+      },
+      { key: "dome", label: "Dome", hint: "0 a rim, up to a full dome over the face", min: 0, max: 100 },
+      {
+        key: "splay",
+        label: "Splay",
+        hint: "1 bends straight in from the edge; less turns it to face the corners",
+        min: 0.001,
+        max: 1,
+      },
+      {
+        key: "chroma",
+        label: "Chroma",
+        hint: "red and green looked up further along the whole bend than blue",
+        min: 0,
+        max: 8,
+      },
+      {
+        key: "maxSlope",
+        label: "Fold cap",
+        hint: "how steep the bend may get before it is held back; high lets it fold",
+        min: 0.05,
+        max: 20,
+      },
+    ],
+  },
+  {
+    title: "Our lens: light and blur",
+    controls: [
+      { key: "glow", label: "Glow", hint: "light across the face, along the light's axis", min: 0, max: 4 },
+      { key: "edge", label: "Edge", hint: "light on the very edge", min: 0, max: 4 },
+      {
+        key: "glowSpread",
+        label: "Glow spread",
+        hint: "how much of the face the glow covers",
+        min: 0.05,
+        max: 2,
+      },
+      { key: "glowExponent", label: "Glow curve", hint: "how fast the glow rises", min: 0.1, max: 8 },
+      { key: "edgeExponent", label: "Edge curve", hint: "how fast the edge light rises", min: 0.1, max: 8 },
+      {
+        key: "specularRotation",
+        label: "Light angle",
+        hint: "where the light comes from, in degrees",
+        min: -180,
+        max: 180,
+      },
+      { key: "blur", label: "Blur", hint: "blurs what shows through the lens (px)", min: 0, max: 12 },
+    ],
+  },
 ];
 
 const CONTROLS: LookControl[] = LOOK_CONTROL_GROUPS.flatMap((group) => group.controls);

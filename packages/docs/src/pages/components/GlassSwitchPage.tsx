@@ -19,7 +19,7 @@ const PROP_ROWS: PropRow[] = [
   { name: "trackHeight", type: "number", defaultValue: "size preset", description: "Height of the switch track." },
   { name: "active", type: "boolean", description: "Holds the active glass stage for demos or externally controlled interactions." },
   { name: "disabled", type: "boolean", defaultValue: "false", description: "Disables the switch." },
-  { name: "glassLens", type: "Partial<LensParams>", description: "With the lens look: the resting thumb's width and height. With the classic look: full lens tuning for the thumb node." },
+  { name: "glassLens", type: "Partial<LensParams>", description: "With the lens look: the resting thumb's width and height, and the library's own lens over the look (scaleX, scaleY, depth, dome, splay, maxSlope, chroma, glow, edge, blur; all off until set). With the classic look: full lens tuning for the thumb node." },
   {
     name: "thumbLook",
     type: '"lens" | "classic" | GlassThumbLookOptions',
@@ -130,9 +130,10 @@ export default function GlassSwitchPage() {
       <div>
         <h2>Look</h2>
         <p>
-          Press and hold a thumb. On the left the default (the lens look), in the middle the same look
-          with a few numbers changed, on the right thumbLook=&quot;classic&quot;, the look from before.
-          The thumbs find the picture behind them and bend it.
+          Press and hold a thumb. First the default (the lens look), then the same look with a few
+          numbers changed, then the default with the library&apos;s own lens over it (more bend, splay
+          and colour separation, through glassLens), and last thumbLook=&quot;classic&quot;, the look
+          from before. The thumbs find the picture behind them and bend it.
         </p>
         <LensScene>
           <GlassSwitch defaultChecked size="lg" />
@@ -140,6 +141,11 @@ export default function GlassSwitchPage() {
             defaultChecked
             size="lg"
             thumbLook={{ growX: 0.6, hairline: 0.6, shadow: 0.3, veil: 0.2 }}
+          />
+          <GlassSwitch
+            defaultChecked
+            glassLens={{ scaleX: 22, scaleY: 16, depth: 16, splay: 0.4, chroma: 2.5 }}
+            size="lg"
           />
           <GlassSwitch defaultChecked size="lg" thumbLook="classic" />
         </LensScene>
@@ -157,6 +163,10 @@ export default function GlassSwitchPage() {
 
 // The lens look with some of its numbers changed:
 <GlassSwitch thumbLook={{ growX: 0.6, hairline: 0.6, shadow: 0.3 }} />
+
+// The library's own lens over the look: more bend, splay, colour separation.
+// The same names and units as LensParams; all off until you set one.
+<GlassSwitch glassLens={{ scaleX: 22, scaleY: 16, depth: 16, splay: 0.4, chroma: 2.5 }} />
 
 // The look from before:
 <GlassSwitch thumbLook="classic" />`}</CodeBlock>

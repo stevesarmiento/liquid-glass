@@ -1,4 +1,5 @@
 import { GLASS_THUMB_LOOK_KEYS, glassThumbLook } from "@liquid-glass/design-system";
+import { GLASS_THUMB_OPTICS_KEYS, LENS_PARAM_LIMITS } from "liquid-glass";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -54,6 +55,11 @@ describe("the lab's controls", () => {
       expect(keys("switch")).toContain(key);
       expect(keys("slider")).toContain(key);
     }
+    // The library's own lens is the same for both.
+    for (const key of GLASS_THUMB_OPTICS_KEYS) {
+      expect(keys("switch")).toContain(key);
+      expect(keys("slider")).toContain(key);
+    }
     // No group is left empty for either kind.
     for (const kind of LOOK_KINDS) {
       expect(lookControlGroupsFor(kind).every((group) => group.controls.length > 0)).toBe(true);
@@ -61,6 +67,61 @@ describe("the lab's controls", () => {
         LOOK_CONTROL_GROUPS.map((group) => group.title),
       );
     }
+  });
+});
+
+describe("the library's own lens in the lab", () => {
+  const ours = LOOK_CONTROL_GROUPS.filter((group) => group.title.startsWith("Our lens"));
+  const oursControls = ours.flatMap((group) => group.controls);
+
+  it("has its own groups, after the look's, holding every lens setting and nothing else", () => {
+    expect(ours.map((group) => group.title)).toEqual(["Our lens: bend", "Our lens: light and blur"]);
+    expect(LOOK_CONTROL_GROUPS.slice(-2)).toEqual(ours);
+    expect(oursControls.map((control) => control.key).sort()).toEqual([...GLASS_THUMB_OPTICS_KEYS].sort());
+    expect(oursControls.every((control) => control.kinds === undefined)).toBe(true);
+  });
+
+  it("is off as shipped: every amount starts at 0, the low end or the middle of its slider", () => {
+    for (const kind of LOOK_KINDS) {
+      const look = glassThumbLook(kind, "light");
+      for (const key of ["scaleX", "scaleY", "chroma", "glow", "edge", "blur"] as const) {
+        expect(look[key], `${kind}.${key}`).toBe(0);
+      }
+    }
+    for (const key of ["chroma", "glow", "edge", "blur"] as const) {
+      expect(oursControls.find((control) => control.key === key)!.min).toBe(0);
+    }
+    for (const key of ["scaleX", "scaleY"] as const) {
+      const control = oursControls.find((entry) => entry.key === key)!;
+      expect(control.min).toBe(-control.max);
+    }
+  });
+
+  it("never lets a slider leave the range the library itself keeps", () => {
+    for (const control of oursControls) {
+      const limit = LENS_PARAM_LIMITS[control.key as keyof typeof LENS_PARAM_LIMITS];
+      expect(control.min, control.key).toBeGreaterThanOrEqual(limit.min);
+      expect(control.max, control.key).toBeLessThanOrEqual(limit.max);
+      expect(control.max, control.key).toBeGreaterThan(control.min);
+    }
+  });
+
+  it("clamps, stores and prints a lens setting like any other number of the look", () => {
+    expect(clampLookValue("chroma", 99)).toBe(8);
+    expect(clampLookValue("scaleX", -500)).toBe(-60);
+    expect(clampLookValue("splay", 0)).toBe(0.001);
+    const moved = withLookValue("switch", "light", {}, "chroma", 2);
+    expect(moved).toEqual({ chroma: 2 });
+    expect(withLookValue("switch", "light", moved, "chroma", 0)).toEqual({});
+    expect(lookValue("slider", "dark", { scaleX: 12 }, "scaleX")).toBe(12);
+    expect(lookValue("slider", "dark", {}, "splay")).toBe(glassThumbLook("slider", "dark").splay);
+    expect(parseLookLabSettings(JSON.stringify({ switch: { scaleY: 500, glow: 1.5 } })).switch).toEqual({
+      scaleY: 60,
+      glow: 1.5,
+    });
+    expect(formatLookSettings({ veil: 0.2, scaleX: 12, chroma: 2 })).toBe(
+      "thumbLook={{\n  veil: 0.2,\n  scaleX: 12,\n  chroma: 2,\n}}",
+    );
   });
 });
 

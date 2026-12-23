@@ -24,7 +24,7 @@ const PROP_ROWS: PropRow[] = [
   { name: "controlHeight", type: "number", defaultValue: "size preset", description: "Height of the slider interaction area." },
   { name: "trackHeight", type: "number", defaultValue: "size preset", description: "Height of the slider track." },
   { name: "disabled", type: "boolean", defaultValue: "false", description: "Disables the slider." },
-  { name: "glassLens", type: "Partial<LensParams>", description: "With the lens look: the resting thumb's width and height. With the classic look: full lens tuning for the thumb node." },
+  { name: "glassLens", type: "Partial<LensParams>", description: "With the lens look: the resting thumb's width and height, and the library's own lens over the look (scaleX, scaleY, depth, dome, splay, maxSlope, chroma, glow, edge, blur; all off until set). With the classic look: full lens tuning for the thumb node." },
   {
     name: "thumbLook",
     type: '"lens" | "classic" | GlassThumbLookOptions',
@@ -144,8 +144,9 @@ export default function GlassSliderPage() {
         <h2>Look</h2>
         <p>
           Press and hold a thumb. First the default (the lens look), then the same look with a few
-          numbers changed, then thumbLook=&quot;classic&quot;, the look from before.
-          The thumbs find the picture behind them and bend it.
+          numbers changed, then the default with the library&apos;s own lens over it (more bend, splay
+          and colour separation, through glassLens), and last thumbLook=&quot;classic&quot;, the look
+          from before. The thumbs find the picture behind them and bend it.
         </p>
         <LensScene>
           <GlassSlider defaultValue={58} size="lg" />
@@ -153,6 +154,11 @@ export default function GlassSliderPage() {
             defaultValue={58}
             size="lg"
             thumbLook={{ growX: 0.6, hairline: 0.6, shadow: 0.3, veil: 0.2 }}
+          />
+          <GlassSlider
+            defaultValue={58}
+            glassLens={{ scaleX: 22, scaleY: 16, depth: 16, splay: 0.4, chroma: 2.5 }}
+            size="lg"
           />
           <GlassSlider defaultValue={58} size="lg" thumbLook="classic" />
         </LensScene>
@@ -173,6 +179,10 @@ export default function GlassSliderPage() {
 
 // The lens look with some of its numbers changed:
 <GlassSlider thumbLook={{ rimBend: 0.4, dispersion: 0.06 }} />
+
+// The library's own lens over the look: more bend, splay, colour separation.
+// The same names and units as LensParams; all off until you set one.
+<GlassSlider glassLens={{ scaleX: 22, scaleY: 16, depth: 16, splay: 0.4, chroma: 2.5 }} />
 
 // The look from before:
 <GlassSlider thumbLook="classic" />`}</CodeBlock>
