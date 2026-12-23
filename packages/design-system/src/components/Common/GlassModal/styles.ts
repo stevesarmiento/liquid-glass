@@ -56,6 +56,13 @@ const modalContentIn = keyframes`
   }
 `;
 
+/** The scrim's colour: what the glass look lays over the page it looks through. */
+export const MODAL_SCRIM_COLOR = "rgba(15, 23, 42, 0.28)";
+
+/**
+ * The glass look (`data-look="glass"` on the root) has no CSS animation:
+ * the frame loop moves the glass, the content and the scrim together.
+ */
 export const ModalRoot = styled.div<{ $animationState: ModalAnimationState }>`
   position: fixed;
   inset: 0;
@@ -73,6 +80,12 @@ export const ModalRoot = styled.div<{ $animationState: ModalAnimationState }>`
     opacity: ${({ $animationState }) => ($animationState === "open" ? 1 : 0)};
     visibility: ${({ $animationState }) => ($animationState === "open" ? "visible" : "hidden")};
   }
+
+  &[data-look="glass"] {
+    animation: none;
+    opacity: 1;
+    visibility: visible;
+  }
 `;
 
 export const Backdrop = styled.button.attrs({ type: "button" })<{ $dismissible?: boolean }>`
@@ -81,9 +94,14 @@ export const Backdrop = styled.button.attrs({ type: "button" })<{ $dismissible?:
   padding: 0;
   background:
     radial-gradient(circle at 50% 18%, rgba(255, 255, 255, 0.18), transparent 34%),
-    rgba(15, 23, 42, 0.28);
+    ${MODAL_SCRIM_COLOR};
   border: 0;
   cursor: ${({ $dismissible }) => ($dismissible ? "pointer" : "default")};
+
+  /* Nothing of it until the first frame says how much. */
+  [data-look="glass"] > & {
+    opacity: 0;
+  }
 `;
 
 export const SurfaceWrap = styled.div<{
@@ -131,6 +149,12 @@ export const Surface = styled.div<{ $animationState: ModalAnimationState; $hasHe
     outline: none;
   }
 
+  /* The glass is drawn past the box (its hairline, its shadow). */
+  [data-look="glass"] & {
+    overflow: visible;
+    animation: none;
+  }
+
   ${({ $hasHeader }) =>
     !$hasHeader &&
     css`
@@ -154,6 +178,13 @@ export const ContentContainer = styled.div<{ $animationState: ModalAnimationStat
               ${modalContentIn} 150ms 20ms both
             `
           : "none"};
+  }
+
+  [data-look="glass"] & {
+    border-radius: inherit;
+    animation: none;
+    /* Nothing of it until the first frame says how much. */
+    opacity: 0;
   }
 `;
 

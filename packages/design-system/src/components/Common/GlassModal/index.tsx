@@ -4,12 +4,13 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
 } from "react";
 import { createPortal } from "react-dom";
-import { type GlassCanvasSource, type LensParams } from "liquid-glass";
+import { createGlassDialogMotion, type GlassCanvasSource, type LensParams } from "liquid-glass";
 import { GlassNode } from "liquid-glass/react";
 
 import {
@@ -21,6 +22,7 @@ import {
   Footer,
   GlassLayer,
   Header,
+  MODAL_SCRIM_COLOR,
   ModalRoot,
   Surface,
   SurfaceWrap,
@@ -33,7 +35,24 @@ import {
 import type { GlassModalGlassSettings, GlassModalProps } from "./types";
 import { getCanvasBackgroundColor, isTransparentCssColor } from "../../../lib/canvas";
 import { useGlobalCssOnce } from "../../../lib/globalCss";
+import {
+  createSurfaceStage,
+  surfaceGlassGlobalCss,
+  type SurfaceStage,
+  type SurfaceStageConfig
+} from "../../../lib/surfaceGlass";
+import { prefersReducedMotion } from "../../../lib/thumbLens";
 import useGlassTheme from "../../../hooks/useGlassTheme";
+
+// useLayoutEffect warns during a server render; the stage needs the DOM anyway.
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+/** The glass look: how far the glass is drawn past the modal's box as it springs up, px. */
+const SURFACE_MODAL_REACH = 16;
+
+const setStyle = (element: HTMLElement, name: "opacity" | "transform" | "filter", value: string) => {
+  if (element.style[name] !== value) element.style[name] = value;
+};
 
 const EXIT_DURATION_MS = 220;
 const DEFAULT_PORTAL_ID = "__LGDS_GLASS_MODAL_PORTAL__";
@@ -142,9 +161,17 @@ const GlassModal = ({
   renderer,
   stackedOffset,
   style,
+  surfaceLook,
   width = 380
 }: GlassModalProps) => {
   useGlobalCssOnce("lgds-modal", modalGlobalCss);
+  useGlobalCssOnce("lgds-surface-glass", surfaceGlassGlobalCss);
+  // The glass look draws one body of glass on the surface stage, in place of
+  // the glass node below, and moves it from the stage's frames (see the
+  // "glass look" block).
+  const surfaceLooks = surfaceLook !== "classic";
+  const backdropRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const theme = useGlassTheme();
   const titleId = useId();
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -299,6 +326,113 @@ const GlassModal = ({
     [canvasSourceVersion, glassDrawSource, glassSourceSelector, portalId]
   );
 
+  // ── The glass look ────────────────────────────────────────────────────
+  const stageRef = useRef<SurfaceStage | null>(null);
+  const dialogMotionRef = useRef<ReturnType<typeof createGlassDialogMotion> | null>(null);
+  const surfaceTint = glassTint ?? glassSettings?.tint;
+  const surfaceOptics =
+    glassLens || glassSettings?.lens ? { ...glassSettings?.lens, ...glassLens } : undefined;
+  const surfaceConfig: SurfaceStageConfig = {
+    look: surfaceLook === "classic" ? undefined : surfaceLook,
+    material: "regular",
+    floating: true,
+    color: null,
+    colorAmount: 1,
+    radius: modalLens.radius,
+    // Only what the caller asks for: the default optics are the classic look's.
+    optics: surfaceOptics,
+    surfaceBlur: glassSurfaceBlur ?? glassSettings?.surfaceBlur,
+    tint: surfaceTint,
+    standInTint: surfaceTint ?? DEFAULT_MODAL_GLASS_SETTINGS.tint,
+    standInClassName: glassSurfaceClassName,
+    backdrop: undefined,
+    // The DOM-clone path cannot draw a body of glass: it draws like "auto".
+    renderer: renderer === "canvas" || renderer === "webgl" ? renderer : "auto",
+    reach: SURFACE_MODAL_REACH,
+    // The page under the scrim, as the canvas renderers of the classic look draw it.
+    scene: { draw: drawSource, version: String(canvasSourceVersion), dim: MODAL_SCRIM_COLOR },
+    presses: false,
+    enabled: false,
+    held: false
+  };
+  // By content, as the button's. The scene goes in by its version and by who draws it.
+  const drawSourceIdRef = useRef({ source: drawSource, id: 0 });
+  if (drawSourceIdRef.current.source !== drawSource) {
+    drawSourceIdRef.current = { source: drawSource, id: drawSourceIdRef.current.id + 1 };
+  }
+  const surfaceConfigKey = JSON.stringify([
+    { ...surfaceConfig, scene: undefined },
+    canvasSourceVersion,
+    drawSourceIdRef.current.id,
+    theme.component.modalText
+  ]);
+  const surfaceConfigRef = useRef(surfaceConfig);
+  surfaceConfigRef.current = surfaceConfig;
+  const isVisibleRef = useRef(isVisible);
+  isVisibleRef.current = isVisible;
+  const surfaceMounted = surfaceLooks && visible && portalElement !== null;
+
+  useIsomorphicLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surfaceMounted || !surface) return undefined;
+    const motion = createGlassDialogMotion();
+    dialogMotionRef.current = motion;
+    motion.aim(isVisibleRef.current, prefersReducedMotion());
+    const stage = createSurfaceStage(
+      {
+        host: surface,
+        motion: {
+          step: (dt) => motion.advance(dt),
+          shape(resting, radius) {
+            const view = motion.frame(resting.width, resting.height, radius);
+            const backdrop = backdropRef.current;
+            if (backdrop) setStyle(backdrop, "opacity", String(Math.round(view.scrim * 1000) / 1000));
+            const content = contentRef.current;
+            if (content) {
+              setStyle(
+                content,
+                "transform",
+                view.still
+                  ? ""
+                  : `translate3d(0, ${view.content.y.toFixed(2)}px, 0) scale(${view.content.scale.toFixed(4)})`
+              );
+              setStyle(content, "opacity", String(Math.round(view.alpha * 1000) / 1000));
+              setStyle(content, "filter", view.content.blur > 0 ? `blur(${view.content.blur}px)` : "");
+            }
+            return view.still ? null : { body: view.body, radius: view.radius, alpha: view.alpha };
+          }
+        }
+      },
+      surfaceConfigRef.current
+    );
+    stageRef.current = stage;
+    stage.wake();
+    return () => {
+      stageRef.current = null;
+      dialogMotionRef.current = null;
+      stage.destroy();
+      // What the frames wrote is not the classic look's to keep.
+      const backdrop = backdropRef.current;
+      if (backdrop) setStyle(backdrop, "opacity", "");
+      const content = contentRef.current;
+      if (content) for (const name of ["opacity", "transform", "filter"] as const) setStyle(content, name, "");
+    };
+  }, [surfaceMounted]);
+
+  const surfaceConfiguredRef = useRef(surfaceConfigKey);
+  useIsomorphicLayoutEffect(() => {
+    if (surfaceConfiguredRef.current === surfaceConfigKey) return;
+    surfaceConfiguredRef.current = surfaceConfigKey;
+    stageRef.current?.configure(surfaceConfigRef.current);
+  }, [surfaceConfigKey]);
+
+  useIsomorphicLayoutEffect(() => {
+    const motion = dialogMotionRef.current;
+    if (!motion || motion.opening === isVisible) return;
+    motion.aim(isVisible, prefersReducedMotion());
+    stageRef.current?.wake();
+  }, [isVisible]);
+
   if (!portalElement || !visible) return null;
 
   const hasHeader = header !== undefined && header !== null;
@@ -322,7 +456,11 @@ const GlassModal = ({
   );
 
   return createPortal(
-    <ModalRoot $animationState={animationState} className={className}>
+    <ModalRoot
+      $animationState={animationState}
+      className={className}
+      data-look={surfaceLooks ? "glass" : undefined}
+    >
       {/*
         When dismissible, the backdrop is an exposed button with an accessible
         name (kept out of the tab order since the close button already covers
@@ -335,6 +473,7 @@ const GlassModal = ({
         aria-hidden={canDismiss ? undefined : true}
         aria-label={canDismiss ? closeLabel : undefined}
         onClick={dismiss}
+        ref={backdropRef}
         tabIndex={-1}
       />
       <SurfaceWrap $maxWidth={resolvedMaxWidth} $width={resolvedWidth} ref={surfaceWrapRef}>
@@ -357,7 +496,7 @@ const GlassModal = ({
           tabIndex={-1}
         >
           <GlassLayer aria-hidden="true">
-            {canRenderGlass && (
+            {canRenderGlass && !surfaceLooks && (
               <GlassNode
                 className={glassNodeClassName}
                 contentClassName={glassContentClassName}
@@ -377,7 +516,7 @@ const GlassModal = ({
               />
             )}
           </GlassLayer>
-          <ContentContainer $animationState={animationState}>
+          <ContentContainer $animationState={animationState} ref={contentRef}>
             {hasHeader && (
               <Header>
                 {typeof header === "string" ? <Title id={titleId}>{header}</Title> : header}
