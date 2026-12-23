@@ -14,6 +14,7 @@ import {
   type GlassTintInput,
   type GlassTintName,
 } from "../render/tints";
+import type { GlassSurfaceDraw } from "../surface/look";
 import type { GlassThumbLens } from "../thumb/look";
 import { ensureLiquidGlassStyles } from "../react/inject-styles";
 import { glassTokens } from "../react/tokens";
@@ -108,6 +109,20 @@ export interface GlassNodeOptions {
    * redraw it (unless `sourceZoom` is not 1: the zoom is about the lens).
    */
   thumb?: GlassThumbLens;
+  /**
+   * Draw the node as one body of glass (a button, a menu, a dialog) instead
+   * of a displacement lens (see `glassSurfaceLook`): frost, a bend at the
+   * rim, a toned face, lighting, a hairline and a shadow, all in the canvas.
+   * `lens` then only gives the box and its radius; the look carries the
+   * rest, the library's own optics included (`glassSurfaceOpticsFromLens`),
+   * and a tint is `surface.tint` (`glassThumbTint`). The drawing reaches
+   * past the box for the hairline and the shadow, and the frost reads the
+   * scene around the box: give it a scene that is larger than the box by
+   * about 2.5 times the look's `frost`. Where glass cannot be drawn (reduced
+   * transparency, `disabled`), the node's surface element and `tint` stand
+   * in. Ignored with `thumb`.
+   */
+  surface?: GlassSurfaceDraw;
 }
 
 export interface GlassNodeHandle {
@@ -183,10 +198,21 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
   /** What the canvas was last drawn from. */
   let drawn: readonly unknown[] | null = null;
   let webglFailed = false;
+  /**
+   * A surface's glass is in the canvas. Until it is (its program may still
+   * be building, for the first surface on a page), the surface element
+   * stands in for it.
+   */
+  let bodyShown = false;
   const painter = createGlassNodePainter({
     onFallback: () => {
       webglFailed = true;
       schedule();
+    },
+    onDraw: () => {
+      if (bodyShown || state.thumb || !state.surface) return;
+      bodyShown = true;
+      setSurfaceStyle("display", "none");
     },
   });
 
@@ -397,18 +423,22 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
       disabled = false,
       thumb,
     } = state;
+    // One body of glass, drawn like a thumb: in the canvas, by its look.
+    const body = thumb ? undefined : state.surface;
+    const shaped = thumb !== undefined || body !== undefined;
 
     // A thumb has one way to be drawn, and it is cheap (one small pass, no
     // map): the governor's steps would save nothing until the last, which
     // would take the thumb away in the middle of a press.
-    const qualityLevel = adaptiveQuality && !thumb ? getGlassQualityLevel() : 0;
+    // A surface likewise: its frost is the scene's one blur, and it has no map.
+    const qualityLevel = adaptiveQuality && !shaped ? getGlassQualityLevel() : 0;
     // Quality level 3 is the reduced-transparency fallback: surface chrome
     // and tint, no refraction.
     const reduced = (respectReducedTransparency && reducedTransparency) || qualityLevel >= 3;
     const engine = resolveEngine(engineMode);
     const lens = resolveLens(qualityLevel);
     // No map for a thumb, so nothing to quantize while its lens grows.
-    const mapLens = thumb ? lens : resolveMapLens(lens, resizeSettleMs);
+    const mapLens = shaped ? lens : resolveMapLens(lens, resizeSettleMs);
     const baseTint = resolveTint();
     const tint = reduced ? withTintBackgroundAlpha(baseTint, 0.85) : baseTint;
     const canRender = !disabled && !reduced && sourceWidth > 0 && sourceHeight > 0;
@@ -433,7 +463,10 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
     }
     setSurfaceStyle("border-radius", `${lens.radius}px`);
     // A thumb is all drawn in the canvas: it has no surface of its own.
-    setSurfaceStyle("display", thumb ? "none" : "");
+    // So is a surface, once its glass is there: until then, and where glass cannot be drawn,
+    // the element stands in for it.
+    if (!body || !canRender) bodyShown = false;
+    setSurfaceStyle("display", thumb || bodyShown ? "none" : "");
 
     syncGate(pauseOffscreen);
 
@@ -458,13 +491,13 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
     // Everything the pixels depend on. The source counts by its version when
     // it has one, by its identity otherwise. The lens is covered by the map
     // lens, which is a new object whenever the lens is.
-    const thumbKey = thumb ? JSON.stringify(thumb) : "";
+    const thumbKey = thumb ? JSON.stringify(thumb) : body ? JSON.stringify(body) : "";
     const inputs: readonly unknown[] = [
       sourceVersion !== undefined ? sourceVersion : drawSource,
       engine,
       // A thumb's lens changes size every frame of its lift: go by the
       // numbers it draws with, not by the quantized map lens.
-      thumb ? `${lens.width}|${lens.height}|${lens.radius}` : mapLens,
+      shaped ? `${lens.width}|${lens.height}|${lens.radius}` : mapLens,
       lensX,
       lensY,
       sourceWidth,
@@ -499,6 +532,7 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
         : nodeSceneKey(sourceVersion, lensX, lensY, sourceZoom),
       sourceZoom,
       thumb,
+      surface: body,
     };
     if (useWebgl) {
       if (painter.paintWebgl(canvas, paint)) return;

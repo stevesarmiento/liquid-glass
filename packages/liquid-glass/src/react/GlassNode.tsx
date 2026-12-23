@@ -26,6 +26,7 @@ import { createGlassNodePainter, type GlassNodePainter } from "../node/painter";
 import type { GlassCanvasSource, GlassRendererMode } from "../render/cpu/local-canvas";
 import { getCachedDisplacementMapPngUrl } from "../render/svg/map-url-cache";
 import { countGlassDraw } from "../scene/perf-stats";
+import type { GlassSurfaceDraw } from "../surface/look";
 import {
   resolveGlassTint,
   withTintBackgroundAlpha,
@@ -102,6 +103,14 @@ export interface GlassNodeProps {
    */
   resizeSettleMs?: number;
   disabled?: boolean;
+  /**
+   * Draw the node as one body of glass (a button, a menu, a dialog) instead
+   * of a displacement lens: see `GlassNodeOptions.surface`. Needs
+   * `drawSource`. `lens` then only gives the box and its radius, and the
+   * node's surface element and `tint` only show where glass cannot be drawn
+   * (reduced transparency, `disabled`).
+   */
+  surface?: GlassSurfaceDraw;
 }
 
 export function GlassNode({
@@ -128,6 +137,7 @@ export function GlassNode({
   pauseOffscreen = true,
   resizeSettleMs = DEFAULT_RESIZE_SETTLE_MS,
   disabled = false,
+  surface,
 }: GlassNodeProps): ReactElement {
   const id = useId();
   const rootRef = useRef<HTMLSpanElement | null>(null);
@@ -135,7 +145,8 @@ export function GlassNode({
   const painterRef = useRef<GlassNodePainter | null>(null);
   const isSafari = useIsSafari();
   const prefersReducedTransparency = usePrefersReducedTransparency();
-  const qualityLevel = useGlassQualityLevel(adaptiveQuality);
+  // One body of glass has one way to be drawn, and no map: the governor's steps save nothing.
+  const qualityLevel = useGlassQualityLevel(adaptiveQuality && !surface);
   // Quality level 3 reuses the reduced-transparency fallback verbatim:
   // surface chrome + tint, no refraction.
   const reducedTransparency = (respectReducedTransparency && prefersReducedTransparency) || qualityLevel >= 3;
@@ -166,19 +177,40 @@ export function GlassNode({
   );
   // Map-lookup lens: quantized during resize bursts, exact after settle.
   // Geometry (feImage rect, canvas size, filter region) always uses `lens`.
-  const mapLens = useTransientMapLens(lens, resizeSettleMs);
+  // A surface has no map: nothing to quantize while its box grows.
+  const mapLens = useTransientMapLens(lens, surface ? 0 : resizeSettleMs);
   const baseTint = useMemo(() => resolveGlassTint(tintInput), [JSON.stringify(tintInput)]);
   const tint = reducedTransparency ? withTintBackgroundAlpha(baseTint, 0.85) : baseTint;
-  const activeRenderer = resolveNodeRenderer({
-    renderer,
-    isSafari,
-    hasCanvasSource: Boolean(drawSource),
-    hasSvgSource: Boolean(sourceChildren),
-  });
+  // A surface is drawn in the canvas whatever was asked for: the SVG filter has no such pass.
+  const activeRenderer = surface
+    ? "canvas"
+    : resolveNodeRenderer({
+        renderer,
+        isSafari,
+        hasCanvasSource: Boolean(drawSource),
+        hasSvgSource: Boolean(sourceChildren),
+      });
+
   // On the canvas path, "auto"/"webgl" try the GPU first and fall back to the
   // CPU canvas when WebGL2 is unavailable or the context is lost.
   const useWebglBackend = nodeUsesWebgl(activeRenderer, renderer, webglFailed);
   const canRender = !disabled && !reducedTransparency && sourceWidth > 0 && sourceHeight > 0;
+  // All of a surface is in the canvas. The element stands in where glass cannot be drawn, and
+  // until it is there (its program may still be building, for the first surface on a page).
+  const surfaceWanted = Boolean(surface) && Boolean(drawSource) && canRender;
+  const [surfaceShown, setSurfaceShown] = useState(false);
+  useEffect(() => {
+    if (!surfaceWanted) setSurfaceShown(false);
+  }, [surfaceWanted]);
+  const surfaceDrawn = surfaceWanted && surfaceShown;
+  const standIn = (): HTMLElement | null =>
+    rootRef.current?.querySelector<HTMLElement>(":scope > .lg-glass-node__surface") ?? null;
+  // `onDraw` below hides the element the moment the glass lands, ahead of the render that
+  // records it. Should that render find the surface gone or off, put the element back.
+  useEffect(() => {
+    const element = standIn();
+    if (element && !surfaceDrawn && element.style.display === "none") element.style.display = "";
+  });
   const filterBleed = getGlassFilterBleed(lens);
   const filterWidth = sourceWidth + filterBleed * 2;
   const filterHeight = sourceHeight + filterBleed * 2;
@@ -297,6 +329,10 @@ export function GlassNode({
   const drawSourceRef = useRef(drawSource);
   drawSourceRef.current = drawSource;
   const hasDrawSource = Boolean(drawSource);
+  // A surface counts by its numbers, so a parent can build a new one every render.
+  const surfaceRef = useRef(surface);
+  surfaceRef.current = surface;
+  const surfaceKey = surface ? JSON.stringify(surface) : "";
   const sourceContentKey: unknown = sourceVersion !== undefined ? sourceVersion : drawSource;
 
   useEffect(() => {
@@ -310,6 +346,13 @@ export function GlassNode({
     // through the page's one GL context, or per pixel on the CPU.
     const painter = (painterRef.current ??= createGlassNodePainter({
       onFallback: () => setWebglFailed(true),
+      onDraw: () => {
+        if (!surfaceRef.current) return;
+        // At once, as createGlassNode does: the element and the glass are never both away.
+        const element = standIn();
+        if (element) element.style.display = "none";
+        setSurfaceShown(true);
+      },
     }));
     const paint = {
       engine,
@@ -324,6 +367,7 @@ export function GlassNode({
       // the content is unchanged.
       sceneKey: nodeSceneKey(sourceVersion, lensX, lensY, sourceZoom),
       sourceZoom,
+      surface: surfaceRef.current,
     };
 
     if (useWebglBackend) {
@@ -349,6 +393,7 @@ export function GlassNode({
     sourceZoom,
     readyVersion,
     useWebglBackend,
+    surfaceKey,
   ]);
 
   const classes = ["lg-glass-node", className].filter(Boolean).join(" ");
@@ -416,6 +461,7 @@ export function GlassNode({
           {
             ...nodeSurfaceVariables(tint, lens, surfaceBlur),
             borderRadius: lens.radius,
+            ...(surfaceDrawn ? { display: "none" } : null),
           } as CSSProperties
         }
         tone={surfaceTone}

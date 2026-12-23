@@ -88,6 +88,9 @@ export * from "./motion";
 // The lifted thumb of a switch or a slider: its look, and the machines that
 // move it (ported from unzoid/liquid-glass, see THIRD_PARTY_NOTICES.md).
 export * from "./thumb";
+// A surface as one body of glass (a button, a menu, a dialog): its look
+// (ported from unzoid/liquid-glass, see THIRD_PARTY_NOTICES.md).
+export * from "./surface";
 export {
   getGlassFilterBleed,
   getGlassFilterPrimitiveVersion,

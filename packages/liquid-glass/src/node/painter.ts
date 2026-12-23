@@ -3,6 +3,9 @@ import { getSharedGlassCompositor, type GlassCompositorInstance } from "../rende
 import { renderLocalGlassCanvas, type GlassCanvasSource } from "../render/cpu/local-canvas";
 import { countGlassDraw } from "../scene/perf-stats";
 import { buildLocalGlassDrawInput, type LocalGlassDrawBuild } from "../render/webgl/local";
+import { renderSurfaceCanvas } from "../surface/cpu";
+import { surfaceViewport } from "../surface/geometry";
+import type { GlassSurfaceDraw } from "../surface/look";
 import { renderThumbCanvas } from "../thumb/cpu";
 import { thumbViewport } from "../thumb/geometry";
 import type { GlassThumbLens } from "../thumb/look";
@@ -24,10 +27,12 @@ export interface GlassNodePaint {
   sourceZoom: number;
   /** Draw the lifted thumb of a switch or a slider instead of a displacement lens. */
   thumb?: GlassThumbLens;
+  /** Draw a surface as one body of glass instead of a displacement lens. Ignored with `thumb`. */
+  surface?: GlassSurfaceDraw;
 }
 
 /**
- * Canvases last placed for a thumb. Kept here rather than read back from the
+ * Canvases last placed for a thumb or a surface. Kept here rather than read back from the
  * style: a browser reads a radius of "0" back as "0px".
  */
 const placedForThumb = new WeakSet<HTMLCanvasElement>();
@@ -42,8 +47,9 @@ function unplaceThumb(canvas: HTMLCanvasElement): void {
 
 /**
  * Sizes the visible canvas, and places it where the draw starts: on the
- * lens for a displacement lens, past it for a thumb (whose hairline and
- * shadow lie outside the lens, and must not be clipped to its corners).
+ * lens for a displacement lens, past it for a thumb or a surface (whose
+ * hairline and shadow lie outside the lens, and must not be clipped to its
+ * corners).
  */
 function placeCanvas(canvas: HTMLCanvasElement, build: LocalGlassDrawBuild, thumb: boolean): void {
   canvas.style.width = `${build.cssWidth}px`;
@@ -81,6 +87,12 @@ export interface GlassNodePainter {
 export interface GlassNodePainterOptions {
   /** The compositor failed for good after this node registered: switch to the CPU path. */
   onFallback(): void;
+  /**
+   * Glass is in the canvas: on the GPU when the compositor copies it in
+   * (frames after `paintWebgl` while a program is still building), on the
+   * CPU before `paintCpu` returns.
+   */
+  onDraw?(): void;
 }
 
 export function createGlassNodePainter(options: GlassNodePainterOptions): GlassNodePainter {
@@ -105,7 +117,11 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
         // One page-level GL context shared by every glass node; this node
         // only registers a blit target on it. Null = no WebGL2 (or the
         // compositor failed permanently).
-        const instance = getSharedGlassCompositor()?.register({ canvas, onFallback: options.onFallback });
+        const instance = getSharedGlassCompositor()?.register({
+          canvas,
+          onFallback: options.onFallback,
+          onDraw: () => options.onDraw?.(),
+        });
         if (!instance) return false;
         entry = { canvas, instance, sceneCanvas: document.createElement("canvas") };
       }
@@ -122,9 +138,10 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
         sceneKey: paint.sceneKey,
         sourceZoom: paint.sourceZoom,
         thumb: paint.thumb,
+        surface: paint.surface,
       });
       if (build !== null && entry.instance.update(build.input)) {
-        placeCanvas(canvas, build, paint.thumb !== undefined);
+        placeCanvas(canvas, build, paint.thumb !== undefined || paint.surface !== undefined);
         return true;
       }
       // The compositor could not render (no 2D scratch context, lost or
@@ -135,7 +152,7 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
     paintCpu(canvas, paint) {
       // Release any compositor registration left over from the GPU path.
       release();
-      if (paint.thumb) {
+      if (paint.thumb || paint.surface) {
         // The same scene the GPU path reads, shaded pixel by pixel.
         cpuScene ??= document.createElement("canvas");
         const build = buildLocalGlassDrawInput({
@@ -149,10 +166,11 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
           sceneKey: paint.sceneKey,
           sourceZoom: paint.sourceZoom,
           thumb: paint.thumb,
+          surface: paint.surface,
         });
         if (!build) return;
         const { geometry, pixelRatio = 1 } = build.input;
-        const drawn = renderThumbCanvas({
+        const target = {
           canvas,
           scene: cpuScene,
           sceneWidth: paint.sourceWidth,
@@ -164,13 +182,23 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
             hy: geometry.height / 2,
             radius: geometry.radius,
           },
-          lens: paint.thumb,
-          viewport: thumbViewport(geometry, paint.thumb.look, pixelRatio),
           pixelRatio,
-        });
+        };
+        const drawn = paint.thumb
+          ? renderThumbCanvas({
+              ...target,
+              lens: paint.thumb,
+              viewport: thumbViewport(geometry, paint.thumb.look, pixelRatio),
+            })
+          : renderSurfaceCanvas({
+              ...target,
+              surface: paint.surface!,
+              viewport: surfaceViewport(geometry, paint.surface!.look, pixelRatio),
+            });
         if (drawn) {
           placeCanvas(canvas, build, true);
           countGlassDraw("canvas");
+          options.onDraw?.();
         }
         return;
       }
@@ -187,6 +215,7 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
         source: paint.source,
         sourceZoom: paint.sourceZoom,
       });
+      options.onDraw?.();
     },
     release,
   };
