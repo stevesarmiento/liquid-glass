@@ -21,6 +21,15 @@ top:
 - `src/thumb/switch-machine.ts`
 - `src/thumb/slider-machine.ts`
 
+So is a surface drawn as one body of glass (a button, a menu, a dialog): how
+it is drawn (the same shader's path for a lone body, in `thumb.frag.glsl`
+compiled with `SURFACE`), its materials' default numbers, and how a pressed
+surface moves (its press machine, press light, pull and stretch):
+
+- `src/surface/look.ts`
+- `src/surface/shade.ts`
+- `src/surface/press.ts`
+
 `@liquid-glass/design-system` ports the outline that library's stylesheet
 gives a switch's track and thumb (`src/lib/continuousCapsule.ts`), and
 follows its switch and slider components in how presses are handled.

@@ -471,6 +471,81 @@ The drawing, the default numbers and the motion are ported from
 [unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (MIT); see
 `THIRD_PARTY_NOTICES.md`. The lens settings above are this library's own.
 
+### Surface glass
+
+A button, a menu or a dialog can be drawn the same way: as one body of glass,
+by its own pass, instead of a displacement map. The scene behind it is
+frosted, the rim bends it, the face is toned, and the lighting, the hairline
+and the shadow are drawn with it, all in the canvas.
+
+```ts
+import {
+  createGlassNode,
+  createGlassSurfacePressMachine,
+  glassSurfaceLook,
+  glassThumbTint,
+  warmGlassSurface,
+} from "liquid-glass";
+
+warmGlassSurface(); // build the pass before the first surface is shown
+const look = glassSurfaceLook({ appearance: "light", width: 120, height: 44 });
+const node = createGlassNode({
+  lens: { width: 120, height: 44, radius: 22 },
+  // The frost reads the scene around the box: draw about 2.5 x the frost more on every side.
+  sourceWidth: 170,
+  sourceHeight: 94,
+  lensX: 25,
+  lensY: 25,
+  drawSource,
+  surface: { look },
+});
+
+// A press: the body grows, follows the pointer a little, and gathers light.
+const press = createGlassSurfacePressMachine();
+press.size(120, 44);
+press.press();
+const frame = press.advance(1 / 60);
+node.update({ surface: { look, light: frame.light } });
+```
+
+- `surface` on `createGlassNode`, and on the React `GlassNode`, turns the
+  node into that pass. `lens` then only gives the box and its radius. The
+  drawing reaches past the box for the hairline and the shadow
+  (`glassSurfaceBleed(look)`).
+- `glassSurfaceLook({ material, appearance, width, height, floating, tintAmount })`
+  gives the defaults: `"regular"` glass (frosted, toned) or `"clear"` (no
+  frost, colour fringes at the rim), on a light or a dark page; larger glass
+  casts a softer shadow, and `floating` glass (menus, dialogs) the deep one.
+  `resolveGlassSurfaceLook(options, overrides)` lays your numbers over them;
+  `GlassSurfaceLook` documents each one.
+- This library's own lens goes over the look, as on a thumb: `scaleX`,
+  `scaleY`, `chroma`, `glow`, `edge`, `blur` (added to the frost), `depth`,
+  `dome`, `splay` and the rest, all off by default.
+  `glassSurfaceOpticsFromLens(lens)` picks them out of a lens's settings.
+- A tint goes over it too: `surface: { look, tint: glassThumbTint("aqua") }`,
+  with the fill, border, highlight, saturation and shadow a node's `tint`
+  has. The look's own `tintColorR/G/B` and `tintColor` lay a colour over the
+  face that keeps the light and dark behind it.
+- `surface.light` (0..1) is the light a press gathers; `surface.alpha` how
+  much of the body is there.
+- `createGlassSurfacePressMachine()` is the motion of a pressed surface: it
+  grows (`glassSurfacePressScale(width)`), is pulled a little by the pointer
+  with a rubber band, and lights up. `advance(dt)` returns the grown and
+  pulled `body`, the `scale`, the `light` and whether it is still `moving`.
+  `deformation: () => false` keeps it from being pulled; `lag: () => false`
+  puts the pull on the pointer at once; `reducedMotion` leaves only the light.
+- Without WebGL2 the same pixels are computed on the CPU.
+- Until the pass is built (the first surface on a page), and where glass
+  cannot be drawn (`prefers-reduced-transparency`, `disabled`), the node's
+  surface element and its `tint` stand in. A surface node takes no part in
+  the adaptive quality governor.
+
+The drawing, the default numbers and the press are ported from
+[unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (MIT); see
+`THIRD_PARTY_NOTICES.md`. Two things differ from it: the hairline is weighed
+against the frosted scene rather than the sharp one, and frost is this
+library's own blur stage.
+
 ## Renderers
 
 The controller and `GlassNode` accept a `renderer` option: `"svg"`,
