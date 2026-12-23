@@ -56,7 +56,7 @@ function keyboard(element: HTMLElement, type: string, key: string): void {
   });
 }
 
-describe("GlassButton grab deformation", () => {
+describe("GlassButton, classic look: grab deformation", () => {
   let host: HTMLDivElement;
   let root: Root;
 
@@ -102,7 +102,7 @@ describe("GlassButton grab deformation", () => {
   }
 
   it("press-and-drag deforms the grab layer and a release clears it (with bounce)", () => {
-    render(<GlassButton>Save</GlassButton>);
+    render(<GlassButton surfaceLook="classic">Save</GlassButton>);
     const button = getButton();
     const layer = getGrabLayer();
 
@@ -121,7 +121,7 @@ describe("GlassButton grab deformation", () => {
 
   it("a grab drag does not break click", () => {
     const onClick = vi.fn();
-    render(<GlassButton onClick={onClick}>Save</GlassButton>);
+    render(<GlassButton surfaceLook="classic" onClick={onClick}>Save</GlassButton>);
     const button = getButton();
 
     pointer(button, "pointerdown", { clientX: 50, clientY: 20 });
@@ -136,14 +136,14 @@ describe("GlassButton grab deformation", () => {
   });
 
   it("does not grab while disabled or loading", () => {
-    render(<GlassButton disabled>Save</GlassButton>);
+    render(<GlassButton surfaceLook="classic" disabled>Save</GlassButton>);
     let button = getButton();
     pointer(button, "pointerdown", { clientX: 0, clientY: 0 });
     pointer(button, "pointermove", { clientX: 80, clientY: 0 });
     flushFrames(20);
     expect(getGrabLayer().style.transform).toBe("");
 
-    render(<GlassButton loading>Save</GlassButton>);
+    render(<GlassButton surfaceLook="classic" loading>Save</GlassButton>);
     button = getButton();
     pointer(button, "pointerdown", { clientX: 0, clientY: 0 });
     pointer(button, "pointermove", { clientX: 80, clientY: 0 });
@@ -153,7 +153,7 @@ describe("GlassButton grab deformation", () => {
 
   it("keyboard activation never grabs (squish only, on the lens layer)", () => {
     const onClick = vi.fn();
-    render(<GlassButton onClick={onClick}>Save</GlassButton>);
+    render(<GlassButton surfaceLook="classic" onClick={onClick}>Save</GlassButton>);
     const button = getButton();
 
     keyboard(button, "keydown", " ");
@@ -165,14 +165,14 @@ describe("GlassButton grab deformation", () => {
   });
 
   it("disabling mid-grab drops the deformation immediately", () => {
-    render(<GlassButton>Save</GlassButton>);
+    render(<GlassButton surfaceLook="classic">Save</GlassButton>);
     const button = getButton();
     pointer(button, "pointerdown", { clientX: 0, clientY: 0 });
     pointer(button, "pointermove", { clientX: 80, clientY: 0 });
     flushFrames(20);
     expect(getGrabLayer().style.transform).not.toBe("");
 
-    render(<GlassButton disabled>Save</GlassButton>);
+    render(<GlassButton surfaceLook="classic" disabled>Save</GlassButton>);
     expect(getGrabLayer().style.transform).toBe("");
   });
 });
