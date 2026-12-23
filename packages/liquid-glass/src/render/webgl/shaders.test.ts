@@ -216,6 +216,13 @@ describe("glass shader sources", () => {
         "u_opticsDome",
         "u_opticsLight",
         "u_opticsLightShape",
+        "u_tintMode",
+        "u_tintFill",
+        "u_tintBorder",
+        "u_tintGlow",
+        "u_tintGlowBox",
+        "u_tintGlowShape",
+        "u_tintShadow",
       ]);
       expect(glassUniformNames("thumb")).toEqual(declared);
       for (const name of ["u_map", "u_lensOrigin", "u_lensSize", "u_ratio", "u_chromaScale", "u_radius"]) {
@@ -240,6 +247,22 @@ describe("glass shader sources", () => {
       );
       // The base level, whatever the texture holds: nothing here softens the scene.
       expect(thumb).toContain("return textureLod(u_scene, uv, 0.0).rgb;");
+    });
+
+    it("names nothing with a word GLSL ES 3.00 keeps for itself", () => {
+      // A reserved word as a name is a compile error on a real GPU, and nothing here compiles.
+      const reserved = [
+        "attribute", "varying", "coherent", "volatile", "restrict", "readonly", "writeonly", "resource",
+        "atomic_uint", "noperspective", "patch", "sample", "subroutine", "common", "partition", "active",
+        "asm", "class", "union", "enum", "typedef", "template", "this", "goto", "inline", "noinline",
+        "public", "static", "extern", "external", "interface", "long", "short", "double", "half", "fixed",
+        "unsigned", "superp", "input", "output", "sizeof", "cast", "namespace", "using", "filter",
+      ];
+      const declared = [
+        ...thumb.matchAll(/\b(?:float|int|bool|vec[234]|mat[234]|Corner)\s+([A-Za-z_]\w*)\s*(?=[=;,(){])/g),
+      ].map((match) => match[1]);
+      expect(declared.length).toBeGreaterThan(100);
+      expect(declared.filter((name) => reserved.includes(name))).toEqual([]);
     });
 
     it("writes premultiplied colour", () => {

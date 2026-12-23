@@ -17,6 +17,7 @@ import {
   type GlassThumbLens,
   type GlassThumbLook,
 } from "../thumb/look";
+import { glassThumbTint, type GlassThumbTint } from "../thumb/tint";
 import { makeScene } from "./fixtures";
 import { readCanvas, type PixelGrid } from "./pixels";
 
@@ -48,6 +49,8 @@ interface Case {
   height: number;
   /** Settings laid over the default look. */
   look?: Partial<GlassThumbLook>;
+  /** A glass tint over the lens. */
+  tint?: GlassThumbTint | null;
   /** What the look is for, in a test's name. */
   name?: string;
 }
@@ -61,6 +64,7 @@ function makeInput(c: Case, scene: HTMLCanvasElement): { input: WebglGlassDrawIn
     lift: c.lift,
     alpha: c.alpha,
     look: { ...glassThumbLook(c.kind, c.appearance), ...c.look },
+    ...(c.tint ? { tint: c.tint } : {}),
   };
   // The lens's own blur is not a thumb's: the look's is.
   const lens = normalizeLensParams({ width: c.width, height: c.height, radius: 999, blur: 9 });
@@ -251,6 +255,113 @@ const OPTICS_CASES: Case[] = [
   },
 ];
 
+/** A tint that is only its highlight: a strong one, turned. */
+const HIGHLIGHT_ONLY = {
+  opacity: 0,
+  borderOpacity: 0,
+  highlightColor: "#ff3080",
+  highlightOpacity: 0.9,
+  highlightCore: 0.2,
+  highlightSpread: 0.9,
+  highlightRotation: 35,
+};
+
+/** Glass tints over the default look: each part of a tint, then all of them at once. */
+const TINT_CASES: Case[] = [
+  { ...CASES[0], name: "a named tint", tint: glassThumbTint("rose") },
+  {
+    ...CASES[3],
+    name: "a half fill and no colour left under it",
+    tint: glassThumbTint({ color: "#2060ff", opacity: 0.5, saturation: 0 }),
+  },
+  {
+    ...CASES[4],
+    name: "more colour and a whole border",
+    tint: glassThumbTint({ color: "#ffcc00", opacity: 0, borderOpacity: 1, saturation: 2.6 }),
+  },
+  {
+    ...CASES[1],
+    name: "a highlight, off centre and turned",
+    tint: glassThumbTint({
+      opacity: 0,
+      borderOpacity: 0,
+      highlightColor: "#ff3080",
+      highlightOpacity: 0.9,
+      highlightX: 0.3,
+      highlightY: 0.15,
+      highlightWidth: 0.8,
+      highlightHeight: 0.9,
+      highlightCore: 0.2,
+      highlightSpread: 0.9,
+      highlightRotation: 35,
+    }),
+  },
+  {
+    ...CASES[2],
+    name: "a coloured shadow, twice as strong, half lifted",
+    tint: glassThumbTint({ ...glassThumbTintShadow(), opacity: 0, borderOpacity: 0 }),
+  },
+  {
+    ...CASES[5],
+    name: "the playground's dark glass, over the library's own lens",
+    look: { scaleX: 14, scaleY: 10, chroma: 1.5, glow: 0.8 },
+    tint: glassThumbTint({
+      color: "#000000",
+      opacity: 0.1,
+      borderOpacity: 0.48,
+      highlightColor: "#000000",
+      highlightWidth: 1.58,
+      highlightHeight: 1.07,
+      highlightCore: 0.67,
+      highlightSpread: 1.13,
+      highlightRotation: -10,
+      highlightX: 0.5,
+      highlightY: -0.03,
+      highlightOpacity: 0.92,
+      shadowOpacity: 0.19,
+      saturation: 1.38,
+    }),
+  },
+  // The highlight's hot spot is softened by 15% of the lens's short side, held to 2..10 px.
+  {
+    ...CASES[0],
+    name: "a highlight on a lens too small for a softer one",
+    pixelRatio: 1,
+    left: 70,
+    top: 50,
+    width: 20,
+    height: 11,
+    tint: glassThumbTint(HIGHLIGHT_ONLY),
+  },
+  {
+    ...CASES[3],
+    name: "a highlight on a lens too large for a sharper one",
+    left: 20,
+    top: 17,
+    width: 120,
+    height: 76,
+    tint: glassThumbTint(HIGHLIGHT_ONLY),
+  },
+];
+
+/** A resolved tint whose shadow is blue and twice the default's opacity. */
+function glassThumbTintShadow() {
+  return {
+    background: "rgba(255, 255, 255, 0)",
+    border: "rgba(255, 255, 255, 0)",
+    highlight: "rgba(255, 255, 255, 0)",
+    highlightWidth: 1,
+    highlightHeight: 1,
+    highlightCore: 0.3,
+    highlightSpread: 0.7,
+    highlightRotation: 0,
+    highlightX: 0.5,
+    highlightY: 0.5,
+    shadow: "rgba(20, 60, 255, 0.56)",
+    saturation: 1,
+  };
+}
+
 /** How many pixels differ by more than `by` in any channel, premultiplied. */
 function differing(a: PixelGrid, b: PixelGrid, by: number): number {
   let count = 0;
@@ -326,6 +437,53 @@ describe("the thumb pass on this browser's GPU", () => {
       expect(differing(cpu, drawCpu(c, plain.input, plain.thumb, scene), 6)).toBeGreaterThan(changed * 0.8);
     },
   );
+
+  it.each(TINT_CASES)(
+    "draws a glass tint as the TypeScript version does: $name ($kind at $pixelRatio x)",
+    (c) => {
+      const scene = makeScene(
+        Math.round(SCENE_WIDTH * c.pixelRatio),
+        Math.round(SCENE_HEIGHT * c.pixelRatio),
+        3,
+      );
+      const { input, thumb } = makeInput(c, scene);
+      expect(thumb.tint).toBeTruthy();
+      const gpu = drawGpu(input);
+      const cpu = drawCpu(c, input, thumb, scene);
+      expect([gpu.width, gpu.height]).toEqual([cpu.width, cpu.height]);
+      const delta = premultipliedDelta(gpu, cpu);
+      expect(delta.over, `pixels more than 3 apart; worst ${delta.max} at ${delta.at}`).toBe(0);
+
+      // And it is a different picture from the same look untinted, on both.
+      const plain = makeInput({ ...c, tint: null }, scene);
+      const changed = differing(gpu, drawGpu(plain.input), 6);
+      expect(changed).toBeGreaterThan(gpu.width * gpu.height * 0.01);
+      expect(differing(cpu, drawCpu(c, plain.input, plain.thumb, scene), 6)).toBeGreaterThan(changed * 0.8);
+    },
+  );
+
+  it("a tint that asks for nothing is the untinted picture, to the byte", () => {
+    const c = CASES[0];
+    const scene = makeScene(SCENE_WIDTH * c.pixelRatio, SCENE_HEIGHT * c.pixelRatio, 3);
+    const nothing = glassThumbTint({ ...glassThumbTintShadow(), shadow: "rgba(0, 0, 0, 0.28)" });
+    const plain = drawGpu(makeInput(c, scene).input);
+    expect(differing(drawGpu(makeInput({ ...c, tint: nothing }, scene).input), plain, 0)).toBe(0);
+  });
+
+  it("a tint goes away with the draw that has none: the next thumb is plain again", () => {
+    const c = CASES[0];
+    const scene = makeScene(SCENE_WIDTH * c.pixelRatio, SCENE_HEIGHT * c.pixelRatio, 3);
+    const renderer = createWebglGlassRenderer(document.createElement("canvas"));
+    if (!renderer) throw new Error("WebGL2 unavailable in the test browser");
+    renderers.push(renderer);
+    const plainInput = makeInput(c, scene).input;
+    renderer.render(plainInput);
+    const plain = readCanvas(renderer.canvas);
+    renderer.render(makeInput({ ...c, tint: glassThumbTint("amber") }, scene).input);
+    expect(differing(readCanvas(renderer.canvas), plain, 6)).toBeGreaterThan(100);
+    renderer.render(plainInput);
+    expect(differing(readCanvas(renderer.canvas), plain, 0)).toBe(0);
+  });
 
   it("blurs what shows through by the look's blur, and by nothing else", () => {
     const c = CASES[0];
@@ -427,7 +585,7 @@ describe("the thumb program on the shared compositor", () => {
     expect(programs.count()).toBe(built);
   });
 
-  it.each([CASES[0], CASES[4], OPTICS_CASES[1], OPTICS_CASES[7]])(
+  it.each([CASES[0], CASES[4], OPTICS_CASES[1], OPTICS_CASES[7], TINT_CASES[0], TINT_CASES[5]])(
     "draws a thumb into its canvas as the TypeScript version does, without being asked first: $kind at $pixelRatio x $name",
     async (c) => {
       const scene = makeScene(

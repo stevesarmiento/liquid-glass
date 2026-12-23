@@ -11,7 +11,8 @@
  * Coordinates are CSS px in the scene the lens sits in, y down.
  *
  * Not ported: the library's own lens (`./optics`), which a look can lay
- * over the thumb's, and the colour separation along the whole bend.
+ * over the thumb's, the colour separation along the whole bend, and a glass
+ * tint (`./tint`).
  */
 
 import { THUMB_REST_RIM, thumbFit, type GlassThumbLens } from "./look";
@@ -23,6 +24,7 @@ import {
   thumbOpticsAt,
   type ThumbOptics,
 } from "./optics";
+import { thumbGlowAt } from "./tint";
 
 /** Reads the scene behind the glass at a CSS position: straight RGB, 0..1, into `out`. */
 export type ThumbSceneSampler = (x: number, y: number, out: Float32Array) => void;
@@ -238,6 +240,7 @@ export function shadeThumbPixel(
   optics: ThumbOptics | null = resolveThumbOptics(lens.look, shape),
 ): void {
   const look = lens.look;
+  const tint = lens.tint ?? null;
   const toggle = lens.kind === "switch";
   const dark = look.dark;
   const lightX = 0;
@@ -268,12 +271,15 @@ export function shadeThumbPixel(
   // A lifted lens casts a soft ring of shadow just past its edge, and a hairline around it so
   // it floats clear on light and dark backdrops alike.
   let shade = 0;
+  // How much of that is the ring's: a tint colours the ring, not the hairline over it.
+  let ring = 0;
   if (lift > 0 && cover < 1) {
     const sigma = Math.max(look.shadowBlur * fit, 1e-3);
     const drop = thumbShapeDistance(shape, look.smoothing, px, py - look.shadowOffset * fit);
     const width = Math.min(look.shadowWidth * fit, halfMin * 0.9);
-    const ring = gaussianEdge((drop + width) / sigma) - gaussianEdge(drop / sigma);
-    shade = clamp(look.shadow * lift * alpha * ring * (1 - cover), 0, 1);
+    const thrown = gaussianEdge((drop + width) / sigma) - gaussianEdge(drop / sigma);
+    const strength = tint ? look.shadow * tint.shadowScale : look.shadow;
+    shade = clamp(strength * lift * alpha * thrown * (1 - cover), 0, 1);
     const weight = 1.45 + 0.6 * Math.abs(ny);
     // The outer hairline: darken only the part of the pixel it occupies.
     let hair = 0;
@@ -285,7 +291,15 @@ export function shadeThumbPixel(
       const luma = sampleA[0] * LUMA_R + sampleA[1] * LUMA_G + sampleA[2] * LUMA_B;
       hair = band * Math.min(strength / Math.max(luma, 0.35), 0.9);
     }
-    shade += Math.min(weight * hair, 0.95) * alpha * (1 - shade);
+    const line = Math.min(weight * hair, 0.95) * alpha;
+    ring = shade * (1 - line);
+    shade += line * (1 - shade);
+  }
+  // Around the lens: black, or the tint's shadow colour under a black hairline.
+  if (tint) {
+    out[0] = tint.shadow[0] * ring;
+    out[1] = tint.shadow[1] * ring;
+    out[2] = tint.shadow[2] * ring;
   }
 
   if (cover <= 0) {
@@ -372,6 +386,24 @@ export function shadeThumbPixel(
     b = mix(b, 1, light);
   }
 
+  if (tint) {
+    // The body of the glass: what is seen through it saturated, the fill over that, the
+    // tint's highlight over the fill. The thumb's own lighting falls on the result.
+    const luma = r * LUMA_R + g * LUMA_G + b * LUMA_B;
+    r = clamp(mix(luma, r, tint.saturation), 0, 1);
+    g = clamp(mix(luma, g, tint.saturation), 0, 1);
+    b = clamp(mix(luma, b, tint.saturation), 0, 1);
+    r = mix(r, tint.fill[0], tint.fill[3]);
+    g = mix(g, tint.fill[1], tint.fill[3]);
+    b = mix(b, tint.fill[2], tint.fill[3]);
+    if (tint.glow[3] > 0) {
+      const amount = thumbGlowAt(tint, px - shape.cx, py - shape.cy, shape.hx, shape.hy) * tint.glow[3];
+      r = mix(r, tint.glow[0], amount);
+      g = mix(g, tint.glow[1], amount);
+      b = mix(b, tint.glow[2], amount);
+    }
+  }
+
   // The face: the whole of it catches light. Keep saturated fills vivid through the glass,
   // with a soft band of shade under the lit shoulder and at the ends.
   {
@@ -435,6 +467,16 @@ export function shadeThumbPixel(
     b = Math.min(b + (1 - b) * sheen + gleam, 1);
   }
 
+  if (tint && tint.border[3] > 0) {
+    // The tint's border: a band 1 px wide just inside the edge, over the lighting.
+    // No more than the whole of what the lens covers (the division can round past it).
+    const band = Math.min(1, rimCoverage(-d, 1, pixel) / Math.max(coverage(d, pixel), 1e-4));
+    const amount = band * tint.border[3];
+    r = mix(r, tint.border[0], amount);
+    g = mix(g, tint.border[1], amount);
+    b = mix(b, tint.border[2], amount);
+  }
+
   // The outermost pixel of the face is a touch darker.
   const rim = rimCoverage(-d, pixel * 0.9, pixel) / Math.max(coverage(d, pixel), 1e-4);
   const rimKeep = 1 - rim * mix(look.rimShade, look.rimShade * (1 - Math.abs(ny)), dark);
@@ -442,8 +484,8 @@ export function shadeThumbPixel(
   g *= rimKeep;
   b *= rimKeep;
 
-  out[0] = r * cover;
-  out[1] = g * cover;
-  out[2] = b * cover;
+  out[0] = r * cover + out[0] * (1 - cover);
+  out[1] = g * cover + out[1] * (1 - cover);
+  out[2] = b * cover + out[2] * (1 - cover);
   out[3] = cover + shade * (1 - cover);
 }

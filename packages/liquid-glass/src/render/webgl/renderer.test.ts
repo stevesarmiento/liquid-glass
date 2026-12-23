@@ -15,6 +15,7 @@ import {
   type GlassThumbLens,
   type GlassThumbLook,
 } from "../../thumb/look";
+import type { GlassThumbTint } from "../../thumb/tint";
 import { glassUniformNames } from "./glass-programs";
 import { createStubGl as createSharedStubGl, dataUploads, lastUniform, sceneUploads } from "./test-stub-gl";
 
@@ -1407,7 +1408,62 @@ describe("a thumb draw", () => {
         Math.cos((look.specularRotation * Math.PI) / 180),
         Math.sin((look.specularRotation * Math.PI) / 180),
       ],
+      // No tint: off, at a saturation that changes nothing.
+      u_tintMode: [0, 1],
     });
+    renderer.destroy();
+  });
+
+  /** A tint whose every number is different. */
+  const tint: GlassThumbTint = {
+    fill: [0.11, 0.12, 0.13, 0.14],
+    saturation: 1.5,
+    border: [0.21, 0.22, 0.23, 0.24],
+    glow: [0.31, 0.32, 0.33, 0.34],
+    glowAnchor: [0.41, 0.42],
+    glowRadii: [0.43, 0.44],
+    glowCore: 0.51,
+    glowSpread: 0.52,
+    glowRotation: 0.6,
+    shadow: [0.71, 0.72, 0.73],
+    shadowScale: 0.74,
+  };
+
+  it("sends a tint to the thumb program: its colours, its highlight's place and shape, its shadow", () => {
+    const { renderer, sent } = setup();
+    renderer.render(thumbInput({ thumb: thumbOf({ tint }) }));
+    const uniforms = sent();
+    expect(uniforms.u_tintMode).toEqual([1, 1.5]);
+    expect(uniforms.u_tintFill).toEqual([0.11, 0.12, 0.13, 0.14]);
+    expect(uniforms.u_tintBorder).toEqual([0.21, 0.22, 0.23, 0.24]);
+    expect(uniforms.u_tintGlow).toEqual([0.31, 0.32, 0.33, 0.34]);
+    // The highlight's centre and radii, then its core, its spread and its rotation as a cosine and a sine.
+    expect(uniforms.u_tintGlowBox).toEqual([0.41, 0.42, 0.43, 0.44]);
+    expect(uniforms.u_tintGlowShape).toEqual([0.51, 0.52, Math.cos(0.6), Math.sin(0.6)]);
+    expect(uniforms.u_tintShadow).toEqual([0.71, 0.72, 0.73, 0.74]);
+    renderer.destroy();
+  });
+
+  it.each([undefined, null])("sends nothing of a tint that is %s but that it is off", (none) => {
+    const { renderer, sent } = setup();
+    renderer.render(thumbInput({ thumb: thumbOf({ tint: none }) }));
+    const uniforms = sent();
+    expect(uniforms.u_tintMode).toEqual([0, 1]);
+    for (const name of ["u_tintFill", "u_tintBorder", "u_tintGlow", "u_tintGlowBox", "u_tintGlowShape", "u_tintShadow"]) {
+      expect(name in uniforms, name).toBe(false);
+    }
+    renderer.destroy();
+  });
+
+  it("turns a tint off again when the next draw has none", () => {
+    const { renderer, sent } = setup();
+    renderer.render(thumbInput({ thumb: thumbOf({ tint }) }));
+    sent();
+    renderer.render(thumbInput({ thumb: thumbOf() }));
+    expect(sent()).toEqual({ u_tintMode: [0, 1] });
+    // And on again: only the switch is sent, the tint itself is still what the program holds.
+    renderer.render(thumbInput({ thumb: thumbOf({ tint }) }));
+    expect(sent()).toEqual({ u_tintMode: [1, 1.5] });
     renderer.destroy();
   });
 
@@ -1488,7 +1544,7 @@ describe("a thumb draw", () => {
 
   it("sends every uniform the thumb program has, and only those", () => {
     const { renderer, sent, uniformCalls } = setup();
-    renderer.render(thumbInput());
+    renderer.render(thumbInput({ thumb: thumbOf({ tint }) }));
     const names = uniformCalls.filter((call) => call.program?.kind === "thumb").map((call) => call.name);
     expect([...names].sort()).toEqual([...glassUniformNames("thumb")].sort());
     // Every look number went somewhere, and the resting rim is the shared one.

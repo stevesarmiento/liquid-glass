@@ -9,9 +9,10 @@
 // TypeScript: keep the two in step.
 //
 // Not ported: opticsAt, the library's own lens (src/thumb/optics.ts has it
-// in TypeScript), which a look can lay over the thumb's bend, and the colour
-// separation along the whole bend. Both are off unless a look turns them on,
-// and the pass then draws exactly what the ported shader does.
+// in TypeScript), which a look can lay over the thumb's bend, the colour
+// separation along the whole bend, and a glass tint (src/thumb/tint.ts). All
+// are off unless asked for, and the pass then draws exactly what the ported
+// shader does.
 //
 // Coordinates are CSS px in the scene, y down. Functions keep a single
 // return and set every out parameter up front (D3D11's compiler rejects
@@ -63,6 +64,19 @@ uniform vec4 u_opticsDome;
 uniform vec4 u_opticsLight;
 // glow exponent, edge exponent, the light's axis
 uniform vec4 u_opticsLightShape;
+// 1 when the lens is tinted; the saturation of what is seen through it
+uniform vec2 u_tintMode;
+// The tint's fill and its border, straight RGBA
+uniform vec4 u_tintFill;
+uniform vec4 u_tintBorder;
+// Its interior highlight, straight RGBA
+uniform vec4 u_tintGlow;
+// The highlight's centre and radii, as fractions of the lens's box
+uniform vec4 u_tintGlowBox;
+// The highlight's core and spread, the cosine and sine of its hot spot's rotation
+uniform vec4 u_tintGlowShape;
+// The colour of the lens's shadow, what its strength is multiplied by
+uniform vec4 u_tintShadow;
 
 out vec4 o_color;
 
@@ -332,6 +346,25 @@ vec3 opticsAt(vec2 rel, float radius) {
   return result;
 }
 
+// How much of the tint's highlight shows at `rel` (px from the lens's centre), 0..1: an
+// ellipse that fades from its core to its spread, and a softer, rotated hot spot inside it
+// (thumbGlowAt in src/thumb/tint.ts).
+float tintGlowAt(vec2 rel) {
+  vec2 size = 2.0 * u_box.zw;
+  vec2 at = rel + u_box.zw - u_tintGlowBox.xy * size;
+  vec2 radii = max(u_tintGlowBox.zw * size, vec2(1e-3));
+  float fade = max(u_tintGlowShape.y - u_tintGlowShape.x, 1e-3);
+  float lobe = clamp((u_tintGlowShape.y - length(at / radii)) / fade, 0.0, 1.0);
+  vec2 hotRadii = max(vec2(0.480833, 0.551543) * radii, vec2(1e-3));
+  vec2 turned = vec2(
+    u_tintGlowShape.z * at.x + u_tintGlowShape.w * at.y,
+    u_tintGlowShape.z * at.y - u_tintGlowShape.w * at.x
+  );
+  float soft = clamp(min(size.x, size.y) * 0.15, 2.0, 10.0) / max(min(hotRadii.x, hotRadii.y), 1.0);
+  float hot = clamp((u_tintGlowShape.y + soft - length(turned / hotRadii)) / (fade + 2.0 * soft), 0.0, 1.0);
+  return clamp(lobe + 0.62 * hot, 0.0, 1.0);
+}
+
 // On a thumb the whole face catches light. Keep saturated fills vivid through
 // the glass, with a soft band of shade under the lit shoulder and at the ends.
 vec3 thumbFace(vec3 seen, vec2 n, float depth, bool toggle) {
@@ -361,6 +394,9 @@ vec4 composeThumb(vec2 p) {
   float fit = 0.25;
   float lift = 0.0;
   float shade = 0.0;
+  // How much of the shade is the ring's: a tint colours the ring, not the hairline over it.
+  float ring = 0.0;
+  bool tinted = u_tintMode.x > 0.5;
 
   bool skipLoneResting = false;
   if (u_state.x <= 0.0) {
@@ -385,13 +421,17 @@ vec4 composeThumb(vec2 p) {
     float sigma = max(u_shadow.z * fit, 1e-3);
     float drop = shapeDistanceOnly(p - vec2(0.0, u_shadow.y * fit));
     float width = min(u_shadow.w * fit, halfMin * 0.9);
-    float ring = gaussianEdge((drop + width) / sigma) - gaussianEdge(drop / sigma);
-    shade = clamp(u_shadow.x * lift * alpha * ring * (1.0 - cover), 0.0, 1.0);
+    float thrown = gaussianEdge((drop + width) / sigma) - gaussianEdge(drop / sigma);
+    float strength = tinted ? u_shadow.x * u_tintShadow.a : u_shadow.x;
+    shade = clamp(strength * lift * alpha * thrown * (1.0 - cover), 0.0, 1.0);
     float weight = 1.45 + 0.6 * abs(n.y);
-    shade += min(weight * hairline(p, n, d), 0.95) * alpha * (1.0 - shade);
+    float line = min(weight * hairline(p, n, d), 0.95) * alpha;
+    ring = shade * (1.0 - line);
+    shade += line * (1.0 - shade);
   }
 
-  vec4 result = vec4(0.0, 0.0, 0.0, shade);
+  // Around the lens: black, or the tint's shadow colour under a black hairline.
+  vec4 result = vec4(tinted ? u_tintShadow.rgb * ring : vec3(0.0), shade);
   if (cover > 0.0) {
     float within = max(-d, 0.0);
     float size = 2.0 * halfMin;
@@ -447,6 +487,15 @@ vec4 composeThumb(vec2 p) {
     if (light > 0.0) {
       seen = mix(seen, vec3(1.0), light);
     }
+    if (tinted) {
+      // The body of the glass: what is seen through it saturated, the fill over that, the
+      // tint's highlight over the fill. The thumb's own lighting falls on the result.
+      seen = clamp(mix(vec3(dot(seen, LUMA)), seen, u_tintMode.y), 0.0, 1.0);
+      seen = mix(seen, u_tintFill.rgb, u_tintFill.a);
+      if (u_tintGlow.a > 0.0) {
+        seen = mix(seen, u_tintGlow.rgb, tintGlowAt(p - u_box.xy) * u_tintGlow.a);
+      }
+    }
     seen = thumbFace(seen, n, within / halfMin, toggle);
     if (toggle && within < 1.2 + u_corner.z) {
       // Sample the local backdrop separately from the transmitted image. A
@@ -463,6 +512,12 @@ vec4 composeThumb(vec2 p) {
       seen = mix(seen, reflected, bevel * abs(n.y) * lift * u_rim.w);
     }
     seen = finish(seen, n, d);
+    if (tinted && u_tintBorder.a > 0.0) {
+      // The tint's border: a band 1 px wide just inside the edge, over the lighting.
+      // No more than the whole of what the lens covers (the division can round past it).
+      float band = min(rimCoverage(-d, 1.0) / max(coverage(d), 1e-4), 1.0);
+      seen = mix(seen, u_tintBorder.rgb, band * u_tintBorder.a);
+    }
     float rim = rimCoverage(-d, u_corner.z * 0.9) / max(coverage(d), 1e-4);
     seen *= 1.0 - rim * mix(u_edge.y, u_edge.y * (1.0 - abs(n.y)), u_state.w);
     result = vec4(seen * cover, cover) + result * (1.0 - cover);

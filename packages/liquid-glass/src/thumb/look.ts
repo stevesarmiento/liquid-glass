@@ -14,6 +14,7 @@
 
 import { DEFAULT_LENS_PARAMS } from "../engine/defaults";
 import type { LensParams } from "../engine/types";
+import type { GlassThumbTint } from "./tint";
 
 export type GlassThumbKind = "switch" | "slider";
 export type GlassThumbAppearance = "light" | "dark";
@@ -311,6 +312,8 @@ export interface GlassThumbLens {
   /** 0..1: the lens's opacity (it fades in as it lifts). */
   alpha: number;
   look: GlassThumbLook;
+  /** A glass tint over the lens (`glassThumbTint`). Without one the lens is its look alone. */
+  tint?: GlassThumbTint | null;
 }
 
 /** Lens numbers are tuned for a lens about 84 px tall and scale with it. */

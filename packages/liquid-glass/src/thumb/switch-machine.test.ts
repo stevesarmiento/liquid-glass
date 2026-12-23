@@ -18,11 +18,17 @@ const ON_SIDE = 50;
 /** A machine on a clock: `run` advances it frame by frame and keeps every frame. */
 function harness(
   checked = false,
-  options: { layout?: Partial<GlassThumbSwitchLayout>; reducedMotion?: () => boolean } = {},
+  options: {
+    layout?: Partial<GlassThumbSwitchLayout>;
+    reducedMotion?: () => boolean;
+    deformation?: () => boolean;
+  } = {},
 ) {
   const machine = createGlassThumbSwitchMachine(
     checked,
-    options.reducedMotion ? { reducedMotion: options.reducedMotion } : undefined,
+    options.reducedMotion || options.deformation
+      ? { reducedMotion: options.reducedMotion, deformation: options.deformation }
+      : undefined,
   );
   machine.layout({ ...LAYOUT, ...options.layout });
   let now = 0;
@@ -714,6 +720,70 @@ describe("createGlassThumbSwitchMachine", () => {
       const last = h.run(1.5);
       expect(last.position).toBe(0);
       expect(last.offset).toBeCloseTo(0, 12);
+    });
+  });
+
+  describe("told not to deform", () => {
+    const deformation = () => false;
+
+    it("lifts and crosses on its springs as ever, and never stretches", () => {
+      const plain = harness(false);
+      const stiff = harness(false, { deformation });
+      for (const h of [plain, stiff]) {
+        h.machine.press(OFF_SIDE, h.now);
+        h.run(0.05);
+        expect(h.machine.release(true, h.now)).toBe(true);
+        h.run(1.5);
+      }
+      expect(stiff.frames.map((frame) => frame.progress)).toEqual(
+        plain.frames.map((frame) => frame.progress),
+      );
+      expect(stiff.frames.map((frame) => frame.position)).toEqual(
+        plain.frames.map((frame) => frame.position),
+      );
+      expect(stiff.frames.map((frame) => frame.on)).toEqual(plain.frames.map((frame) => frame.on));
+      // The plain one stretched on its way across; this one kept its shape.
+      expect(Math.max(...plain.frames.map((frame) => frame.stretch))).toBeGreaterThan(0.02);
+      expect(stiff.frames.every((frame) => frame.stretch === 0)).toBe(true);
+      expect(stiff.frames[stiff.frames.length - 1]).toMatchObject({
+        position: 1,
+        progress: 0,
+        moving: false,
+      });
+    });
+
+    it("stops at the end of the track under a pointer that goes past it", () => {
+      const h = harness(false, { deformation });
+      h.machine.press(OFF_SIDE, h.now);
+      h.machine.drag(OFF_SIDE + 56);
+      const frame = h.run(1.5);
+      expect(frame.position).toBe(1);
+      expect(frame.offset).toBe(28);
+      expect(frame.stretch).toBe(0);
+      expect(frame.on).toBe(true);
+      // And past the other end.
+      h.machine.drag(OFF_SIDE - 400);
+      expect(h.run(1.5)).toMatchObject({ position: 0, stretch: 0, on: false, moving: false });
+      // Its spring carries it a touch past each end on the way: that is travel, and strains nothing.
+      expect(Math.max(...h.frames.map((f) => f.position))).toBeGreaterThan(1);
+      expect(Math.max(...h.frames.map((f) => f.position))).toBeLessThan(1.1);
+      expect(h.frames.every((f) => f.stretch === 0)).toBe(true);
+    });
+
+    it("asked each frame: turned off under a pull, the stretch goes at once", () => {
+      let deforms = true;
+      const h = harness(false, { deformation: () => deforms });
+      h.machine.press(OFF_SIDE, h.now);
+      h.machine.drag(OFF_SIDE + 56);
+      expect(h.run(1.5).stretch).toBeGreaterThan(0.04);
+      deforms = false;
+      expect(h.step().stretch).toBe(0);
+      // The thumb goes back to the end with the next move of the pointer.
+      h.machine.drag(OFF_SIDE + 57);
+      expect(h.run(1.5)).toMatchObject({ position: 1, stretch: 0 });
+      deforms = true;
+      h.machine.drag(OFF_SIDE + 56);
+      expect(h.run(1.5).position).toBeCloseTo(1 + rubberBand(1, SWITCH_THUMB.pullLimit), 6);
     });
   });
 

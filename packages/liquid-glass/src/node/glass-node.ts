@@ -68,6 +68,7 @@ export interface GlassNodeOptions {
   surfaceClassName?: string;
   surfaceTone?: "dark" | "light" | "clear";
   surfaceBlur?: number | string;
+  /** The surface's tint. A `thumb` has no surface: give it its tint as `thumb.tint`. */
   tint?: GlassTintName | GlassTintInput | GlassTint;
   /**
    * Honour `prefers-reduced-transparency: reduce` by showing an opaque-ish
@@ -100,7 +101,7 @@ export interface GlassNodeOptions {
    * lens (see `glassThumbLook`). `lens` then only gives the lens's box and
    * radius, which may be fractions of a pixel: displacement, chroma, glow
    * and blur are the look's (`glassThumbOpticsFromLens` carries a lens's
-   * settings over). The drawing reaches past the
+   * settings over), and a tint is `thumb.tint` (`glassThumbTint`). The drawing reaches past the
    * box for the hairline and the shadow, so nothing around the node may clip
    * it. The surface is not shown, and `drawSource` must draw the same scene
    * wherever the lens is: with a `sourceVersion`, moving the lens does not

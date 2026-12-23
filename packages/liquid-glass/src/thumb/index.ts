@@ -25,15 +25,18 @@ export {
   type GlassThumbRect,
 } from "./motion";
 export { cubicBezier as glassCubicBezier } from "./spring";
+export { glassThumbTint, type GlassThumbRgba, type GlassThumbTint } from "./tint";
 export {
   createGlassThumbSwitchMachine,
   type GlassThumbSwitchFrame,
   type GlassThumbSwitchLayout,
   type GlassThumbSwitchMachine,
+  type GlassThumbSwitchMachineOptions,
 } from "./switch-machine";
 export {
   createGlassThumbSliderMachine,
   type GlassThumbSliderFrame,
   type GlassThumbSliderMachine,
+  type GlassThumbSliderMachineOptions,
 } from "./slider-machine";
 export { warmGlassThumb } from "./warm";

@@ -17,6 +17,7 @@ import {
   type ThumbShape,
 } from "./shade";
 import { resolveThumbOptics, thumbOpticsAt, type ThumbOptics } from "./optics";
+import { glassThumbTint, thumbGlowAt, type GlassThumbTint } from "./tint";
 
 /** The lifted lens of a switch: a 50 x 33 pill centred on (60, 40). */
 const PILL: ThumbShape = { cx: 60, cy: 40, hx: 25, hy: 16.5, radius: 16.5 };
@@ -604,6 +605,22 @@ describe("shadeThumbPixel", () => {
       expect(under[3]).toBeGreaterThan(over[3] * 50);
     });
 
+    it("fades under the part of a pixel the lens covers", () => {
+      // On the lens's drawn edge at the bottom: part lens, part what is around it.
+      const edge: [number, number] = [PILL.cx, PILL.cy + PILL.hy - 0.5];
+      const covered = shade(...edge, lensOf("switch", {}, { hairline: 0, shadow: 0 }))[3];
+      expect(covered).toBeGreaterThan(0.2);
+      expect(covered).toBeLessThan(0.8);
+      // What is drawn there is the lens over the ring: take the lens off to read the ring.
+      const ring = (alpha: number) => {
+        const drawn = shade(...edge, lensOf("switch", { alpha }, { hairline: 0 }))[3];
+        return (drawn - covered * alpha) / (1 - covered * alpha);
+      };
+      expect(ring(1)).toBeGreaterThan(0.01);
+      // The ring goes with the lens's opacity and with the share of the pixel the lens leaves.
+      expect(ring(1) / ring(0.5)).toBeCloseTo((2 * (1 - covered)) / (1 - 0.5 * covered), 4);
+    });
+
     it("is as strong as the look's shadow, the lift and the lens's opacity", () => {
       const full = shade(...below, lensOf("switch"))[3];
       expect(shade(...below, lensOf("switch", {}, { shadow: 0 }))[3]).toBe(0);
@@ -709,6 +726,13 @@ describe("shadeThumbPixel", () => {
       expect(of({ hairlineCap: 1 }, cap)).toBeGreaterThan(of({}, cap) * 2);
       // The cap does not change the flanks.
       expect(of({ hairlineCap: 0 })).toBeCloseTo(of({ hairlineCap: 1 }), 6);
+    });
+
+    it("never quite blacks out what is under it", () => {
+      // Far stronger and wider than any look's, over a dark picture: 95% where it is whole.
+      const lens = lensOf("switch", {}, { ...shadowless, hairline: 50, hairlineWidth: 30 });
+      expect(shade(PILL.cx - PILL.hx - 1, PILL.cy, lens, flat(0.1))[3]).toBeCloseTo(0.95, 6);
+      expect(shade(PILL.cx, PILL.cy - PILL.hy - 1, lens, flat(0.1))[3]).toBeCloseTo(0.95, 6);
     });
 
     it("is stronger over a dark backdrop, up to a limit", () => {
@@ -1354,5 +1378,437 @@ describe("the normal inside, along the straight edges", () => {
     expect(f.ny).toBeLessThan(0);
     expect(f.nx / f.ny).toBeCloseTo(Math.exp(-6 / lean), 6);
     expect(f.d).toBeCloseTo(-4, 9);
+  });
+});
+
+describe("a glass tint over the lens", () => {
+  /** A tint that changes nothing. */
+  const tintOf = (over: Partial<GlassThumbTint> = {}): GlassThumbTint => ({
+    fill: [0, 0, 0, 0],
+    saturation: 1,
+    border: [0, 0, 0, 0],
+    glow: [0, 0, 0, 0],
+    glowAnchor: [0.5, 0.5],
+    glowRadii: [1, 1],
+    glowCore: 0.25,
+    glowSpread: 0.75,
+    glowRotation: 0,
+    shadow: [0, 0, 0],
+    shadowScale: 1,
+    ...over,
+  });
+  /** Well inside the face, off both axes: no rim, no reflection, no border. */
+  const inside: [number, number] = [PILL.cx + 9, PILL.cy + 5];
+  const below: [number, number] = [PILL.cx, PILL.cy + PILL.hy + 8];
+  const mixed = (from: number, to: number, amount: number) => from + (to - from) * amount;
+  const expectSame = (got: number[], want: number[], digits = 6) => {
+    for (let channel = 0; channel < 4; channel += 1) expect(got[channel]).toBeCloseTo(want[channel], digits);
+  };
+  const everyPixel = (visit: (x: number, y: number) => void) => {
+    for (let y = PILL.cy - PILL.hy - 6; y <= PILL.cy + PILL.hy + 20; y += 2.5) {
+      for (let x = PILL.cx - PILL.hx - 6; x <= PILL.cx + PILL.hx + 6; x += 2.5) visit(x, y);
+    }
+  };
+
+  it.each(["switch", "slider"] as const)("without one, a %s is drawn as its look alone", (kind) => {
+    everyPixel((x, y) => {
+      const plain = shade(x, y, lensOf(kind), ramp, PILL, 0.5);
+      expect(shade(x, y, lensOf(kind, { tint: null }), ramp, PILL, 0.5), `at ${x}, ${y}`).toEqual(plain);
+      expect(shade(x, y, lensOf(kind, { tint: undefined }), ramp, PILL, 0.5)).toEqual(plain);
+    });
+  });
+
+  it.each(["switch", "slider"] as const)("a tint that asks for nothing leaves a %s as it was", (kind) => {
+    for (const lift of [1, 0.4]) {
+      everyPixel((x, y) => {
+        const plain = shade(x, y, lensOf(kind, { lift }), ramp, PILL, 0.5);
+        const tinted = shade(x, y, lensOf(kind, { lift, tint: tintOf() }), ramp, PILL, 0.5);
+        expectSame(tinted, plain, 7);
+      });
+    }
+  });
+
+  it("reads the scene no more often than without one", () => {
+    const count = (lens: GlassThumbLens, at: [number, number]) => {
+      const sample = vi.fn(ramp);
+      shadeThumbPixel(at[0], at[1], PILL, lens, 1, sample, new Float32Array(4));
+      return sample.mock.calls.length;
+    };
+    const loud = tintOf({ fill: [1, 0, 0, 0.5], border: [0, 1, 0, 1], glow: [0, 0, 1, 1], saturation: 2 });
+    for (const at of [inside, below, [PILL.cx, PILL.cy - PILL.hy + 0.3] as [number, number]]) {
+      expect(count(lensOf("switch", { tint: loud }), at)).toBe(count(lensOf("switch"), at));
+      expect(count(lensOf("slider", { tint: loud }), at)).toBe(count(lensOf("slider"), at));
+    }
+  });
+
+  describe("its fill", () => {
+    it.each(["switch", "slider"] as const)(
+      "is laid over what a %s shows, under the thumb's own lighting",
+      (kind) => {
+        // A scene of one colour c under a fill F of opacity a is drawn as a scene of c + (F - c) a.
+        const fill: [number, number, number, number] = [0.9, 0.3, 0.1, 0.4];
+        const got = shade(...inside, lensOf(kind, { tint: tintOf({ fill }) }), flat(0.2, 0.5, 0.7));
+        const same = shade(
+          ...inside,
+          lensOf(kind),
+          flat(mixed(0.2, 0.9, 0.4), mixed(0.5, 0.3, 0.4), mixed(0.7, 0.1, 0.4)),
+        );
+        expectSame(got, same);
+        // And it shows: redder, less blue.
+        const plain = shade(...inside, lensOf(kind), flat(0.2, 0.5, 0.7));
+        expect(got[0]).toBeGreaterThan(plain[0] + 0.15);
+        expect(got[2]).toBeLessThan(plain[2] - 0.15);
+      },
+    );
+
+    it("at full opacity is all there is to see through the lens", () => {
+      const tint = tintOf({ fill: [0.1, 0.6, 0.3, 1] });
+      const got = shade(...inside, lensOf("slider", { tint }), ramp);
+      expectSame(got, shade(...inside, lensOf("slider"), flat(0.1, 0.6, 0.3)));
+    });
+
+    it("is as strong on a thumb that has only begun to lift", () => {
+      const state = { lift: 0.3, alpha: 1 };
+      const tint = tintOf({ fill: [1, 0, 0, 0.5] });
+      const got = shade(...inside, lensOf("switch", { ...state, tint }), flat(0.4));
+      expectSame(got, shade(...inside, lensOf("switch", state), flat(0.7, 0.2, 0.2)));
+    });
+  });
+
+  describe("its saturation", () => {
+    const scene = flat(0.8, 0.4, 0.2);
+    const luma = 0.8 * 0.2126 + 0.4 * 0.7152 + 0.2 * 0.0722;
+
+    it("at 0 leaves only the brightness of what is seen", () => {
+      const got = shade(...inside, lensOf("slider", { tint: tintOf({ saturation: 0 }) }), scene);
+      expectSame(got, shade(...inside, lensOf("slider"), flat(luma)));
+    });
+
+    it("above 1 pushes each channel away from that brightness", () => {
+      const got = shade(...inside, lensOf("slider", { tint: tintOf({ saturation: 1.5 }) }), scene);
+      const push = (value: number) => mixed(luma, value, 1.5);
+      expectSame(got, shade(...inside, lensOf("slider"), flat(push(0.8), push(0.4), push(0.2))));
+      const plain = shade(...inside, lensOf("slider"), scene);
+      expect(got[0] - got[2]).toBeGreaterThan(plain[0] - plain[2] + 0.1);
+    });
+
+    it("stops at black and at white", () => {
+      const got = shade(...inside, lensOf("slider", { tint: tintOf({ saturation: 3 }) }), scene);
+      // 0.8 goes past white and 0.2 below black.
+      expect(mixed(luma, 0.8, 3)).toBeGreaterThan(1);
+      expect(mixed(luma, 0.2, 3)).toBeLessThan(0);
+      expectSame(got, shade(...inside, lensOf("slider"), flat(1, mixed(luma, 0.4, 3), 0)));
+    });
+
+    it("goes under the fill: a whole fill hides it", () => {
+      const fill: [number, number, number, number] = [0.3, 0.3, 0.9, 1];
+      const got = shade(...inside, lensOf("slider", { tint: tintOf({ fill, saturation: 0 }) }), scene);
+      expectSame(got, shade(...inside, lensOf("slider", { tint: tintOf({ fill }) }), scene));
+      // Under half a fill it still shows.
+      const half: [number, number, number, number] = [0.3, 0.3, 0.9, 0.5];
+      const grey = shade(...inside, lensOf("slider", { tint: tintOf({ fill: half, saturation: 0 }) }), scene);
+      expectSame(
+        grey,
+        shade(
+          ...inside,
+          lensOf("slider"),
+          flat(mixed(luma, 0.3, 0.5), mixed(luma, 0.3, 0.5), mixed(luma, 0.9, 0.5)),
+        ),
+      );
+    });
+  });
+
+  describe("its highlight", () => {
+    const glow: [number, number, number, number] = [1, 0.9, 0.2, 0.8];
+    const tint = tintOf({ glow, glowAnchor: [0.3, 0.2], glowRadii: [0.9, 0.7], glowRotation: 0.4 });
+
+    it("falls where `thumbGlowAt` says, by the highlight's own opacity", () => {
+      for (const at of [inside, [PILL.cx - 12, PILL.cy - 6], [PILL.cx + 4, PILL.cy + 2]] as const) {
+        const amount = thumbGlowAt(tint, at[0] - PILL.cx, at[1] - PILL.cy, PILL.hx, PILL.hy) * 0.8;
+        const got = shade(at[0], at[1], lensOf("slider", { tint }), flat(0.3));
+        const same = shade(
+          at[0],
+          at[1],
+          lensOf("slider"),
+          flat(mixed(0.3, 1, amount), mixed(0.3, 0.9, amount), mixed(0.3, 0.2, amount)),
+        );
+        expectSame(got, same);
+      }
+      // Whole near its centre, less further from it, none at the far side of the lens.
+      expect(thumbGlowAt(tint, -12, -6, PILL.hx, PILL.hy)).toBe(1);
+      const part = thumbGlowAt(tint, 4, 2, PILL.hx, PILL.hy);
+      expect(part).toBeGreaterThan(0.1);
+      expect(part).toBeLessThan(0.9);
+      expect(thumbGlowAt(tint, 9, 5, PILL.hx, PILL.hy)).toBe(0);
+      // Where it falls the lens is visibly its colour: yellow over grey.
+      const lit = shade(PILL.cx - 12, PILL.cy - 6, lensOf("slider", { tint }), flat(0.3));
+      const plain = shade(PILL.cx - 12, PILL.cy - 6, lensOf("slider"), flat(0.3));
+      expect(lit[0]).toBeGreaterThan(plain[0] + 0.3);
+      expect(lit[2]).toBeLessThan(plain[2]);
+    });
+
+    it("is measured from the lens's centre, wherever the lens is", () => {
+      const moved: ThumbShape = { ...PILL, cx: PILL.cx + 31, cy: PILL.cy - 17 };
+      expectSame(
+        shade(inside[0] + 31, inside[1] - 17, lensOf("slider", { tint }), flat(0.3), moved),
+        shade(...inside, lensOf("slider", { tint }), flat(0.3)),
+      );
+    });
+
+    it("goes over the fill", () => {
+      const fill: [number, number, number, number] = [0, 0.4, 0.8, 1];
+      const whole = tintOf({ fill, glow: [1, 1, 1, 1], glowRadii: [4, 4] });
+      // The highlight covers the lens: nothing of the fill is left.
+      expect(thumbGlowAt(whole, 9, 5, PILL.hx, PILL.hy)).toBe(1);
+      expectSame(
+        shade(...inside, lensOf("slider", { tint: whole }), flat(0.3)),
+        shade(...inside, lensOf("slider"), flat(1)),
+      );
+    });
+
+    it("with no opacity is not worked out at all", () => {
+      const off = tintOf({ glow: [1, 1, 1, 0], glowRadii: [Number.NaN, Number.NaN] });
+      const got = shade(...inside, lensOf("slider", { tint: off }), flat(0.3));
+      expect(got).toEqual(shade(...inside, lensOf("slider", { tint: tintOf() }), flat(0.3)));
+    });
+  });
+
+  describe("its border", () => {
+    /** On the top edge, where the band is at its fullest; the look's own rim work is set aside. */
+    const quiet = { rimShade: 0, shine: 0, sheen: 0, reflect: 0 };
+    const edgeY = PILL.cy - PILL.hy;
+    const at = (depth: number, tint: GlassThumbTint | null, pixel = 0.25) =>
+      shade(PILL.cx, edgeY + depth, lensOf("slider", { tint }, quiet), flat(0.5), PILL, pixel);
+
+    it("is a band of its colour just inside the edge, fading out a px in", () => {
+      const red = tintOf({ border: [1, 0, 0, 1] });
+      // The lens's drawn edge is half a px inside its box.
+      const edge = at(0.75, red);
+      expect(edge[3]).toBe(1);
+      expect(edge[0]).toBeGreaterThan(at(0.75, null)[0] + 0.25);
+      expect(edge[1]).toBeLessThan(at(0.75, null)[1] - 0.25);
+      // Strongest at the edge, weaker deeper in, gone a px and the edge's ramp further.
+      const strength = (depth: number) => at(depth, red)[0] - at(depth, null)[0];
+      expect(strength(0.75)).toBeGreaterThan(strength(1.0));
+      expect(strength(1.0)).toBeGreaterThan(strength(1.3));
+      expect(strength(1.3)).toBeGreaterThan(0.01);
+      expect(strength(1.8)).toBe(0);
+      expect(strength(6)).toBe(0);
+    });
+
+    it("is whole at the very edge", () => {
+      // At the drawn edge the band covers all that the lens covers of the pixel. (No hairline
+      // and no shadow here: they would add their black to the same pixel.)
+      const alone = { ...quiet, hairline: 0, shadow: 0 };
+      const [r, g, b, a] = shade(
+        PILL.cx,
+        edgeY + 0.5,
+        lensOf("slider", { tint: tintOf({ border: [0.2, 0.9, 0.4, 1] }) }, alone),
+        flat(0.5),
+        PILL,
+        0.25,
+      );
+      expect(a).toBeCloseTo(0.5, 6);
+      expect(r / a).toBeCloseTo(0.2, 2);
+      expect(g / a).toBeCloseTo(0.9, 2);
+      expect(b / a).toBeCloseTo(0.4, 2);
+    });
+
+    it("is as strong as its opacity", () => {
+      const none = at(0.9, null);
+      const whole = at(0.9, tintOf({ border: [1, 0, 0, 1] }));
+      const half = at(0.9, tintOf({ border: [1, 0, 0, 0.5] }));
+      for (let channel = 0; channel < 3; channel += 1) {
+        expect(half[channel]).toBeCloseTo((none[channel] + whole[channel]) / 2, 6);
+      }
+      expect(at(0.9, tintOf({ border: [1, 0, 0, 0] }))).toEqual(at(0.9, tintOf()));
+    });
+
+    it("goes over the thumb's lighting, and under the shade of its outermost pixel", () => {
+      const red = tintOf({ border: [1, 0, 0, 1] });
+      const lit = (look: Partial<GlassThumbLook>) =>
+        shade(PILL.cx, edgeY + 0.5, lensOf("slider", { tint: red }, look), flat(0.5), PILL, 0.25);
+      // The shine and the sheen whiten the rim: the border covers them.
+      const bright = { ...quiet, shine: 0.9, sheen: 0.9 };
+      const plain = (look: Partial<GlassThumbLook>) =>
+        shade(PILL.cx, edgeY + 0.5, lensOf("slider", {}, look), flat(0.5), PILL, 0.25);
+      expect(plain(bright)[1]).toBeGreaterThan(plain(quiet)[1] + 0.1);
+      expectSame(lit(bright), lit(quiet), 2);
+      // The rim shade still darkens it.
+      expect(lit({ ...quiet, rimShade: 0.5 })[0]).toBeLessThan(lit(quiet)[0] - 0.05);
+    });
+
+    it("follows the edge all the way round", () => {
+      const red = tintOf({ border: [1, 0, 0, 1] });
+      const strength = (x: number, y: number) =>
+        shade(x, y, lensOf("slider", { tint: red }, quiet), flat(0.5), PILL, 0.25)[0] -
+        shade(x, y, lensOf("slider", {}, quiet), flat(0.5), PILL, 0.25)[0];
+      expect(strength(PILL.cx, PILL.cy + PILL.hy - 0.75)).toBeGreaterThan(0.25);
+      expect(strength(PILL.cx - PILL.hx + 0.75, PILL.cy)).toBeGreaterThan(0.25);
+      expect(strength(PILL.cx + PILL.hx - 0.75, PILL.cy)).toBeGreaterThan(0.25);
+      expect(strength(PILL.cx, PILL.cy)).toBe(0);
+    });
+  });
+
+  describe("its shadow", () => {
+    const noLine = { hairline: 0 };
+
+    it("gives the ring under the lens its colour, at the strength the look has", () => {
+      const tint = tintOf({ shadow: [0.2, 0.4, 0.8] });
+      const plain = shade(...below, lensOf("switch"));
+      const [r, g, b, a] = shade(...below, lensOf("switch", { tint }));
+      expect(a).toBeCloseTo(plain[3], 7);
+      expect(a).toBeGreaterThan(0.03);
+      // Premultiplied: the colour times the ring's alpha.
+      expect(r).toBeCloseTo(0.2 * a, 7);
+      expect(g).toBeCloseTo(0.4 * a, 7);
+      expect(b).toBeCloseTo(0.8 * a, 7);
+    });
+
+    it("scales the look's shadow", () => {
+      const full = shade(...below, lensOf("switch"))[3];
+      expect(shade(...below, lensOf("switch", { tint: tintOf({ shadowScale: 2 }) }))[3]).toBeCloseTo(
+        full * 2,
+        6,
+      );
+      expect(shade(...below, lensOf("switch", { tint: tintOf({ shadowScale: 0.5 }) }))[3]).toBeCloseTo(
+        full / 2,
+        6,
+      );
+      expect(shade(...below, lensOf("switch", { tint: tintOf({ shadowScale: 0 }) }))[3]).toBe(0);
+      // The dark look's deeper shadow is scaled from where it is.
+      const dark = { ...lensOf("switch"), look: glassThumbLook("switch", "dark") };
+      expect(shade(...below, { ...dark, tint: tintOf({ shadowScale: 0.5 }) })[3]).toBeCloseTo(
+        shade(...below, dark)[3] / 2,
+        6,
+      );
+      // And never past full.
+      const heavy = shade(
+        ...below,
+        lensOf("switch", { tint: tintOf({ shadowScale: 400, shadow: [1, 1, 1] }) }),
+      );
+      expect(heavy).toEqual([1, 1, 1, 1]);
+    });
+
+    it("draws nothing around a lens at rest, whatever its colour", () => {
+      const tint = tintOf({ shadow: [1, 0.5, 0.25], shadowScale: 3 });
+      expect(shade(...below, lensOf("switch", { tint, lift: 0 }))).toEqual([0, 0, 0, 0]);
+      const flank: [number, number] = [PILL.cx - PILL.hx + 0.1, PILL.cy];
+      expect(shade(...flank, lensOf("switch", { tint, lift: 0 }), flat(0.5), PILL, 0.25)).toEqual([
+        0, 0, 0, 0,
+      ]);
+    });
+
+    it("leaves the hairline black, and over the ring", () => {
+      // Just outside the drawn edge on the flank (half a px inside the box), where the hairline
+      // is strongest; a ring wide enough to reach there.
+      const flank: [number, number] = [PILL.cx - PILL.hx + 0.1, PILL.cy];
+      const look = { shadowOffset: 0, shadowWidth: 30, shadow: 0.6 };
+      const tint = tintOf({ shadow: [1, 1, 1] });
+      const lined = shade(...flank, lensOf("switch", { tint }, look), flat(0.5), PILL, 0.25);
+      const bare = shade(...flank, lensOf("switch", { tint }, { ...look, ...noLine }), flat(0.5), PILL, 0.25);
+      // Without the hairline the ring is its colour through and through.
+      expect(bare[3]).toBeGreaterThan(0.2);
+      expect(bare[0] / bare[3]).toBeCloseTo(1, 5);
+      // With it there is more alpha and less of the ring's colour: black went over.
+      expect(lined[3]).toBeGreaterThan(bare[3] + 0.05);
+      expect(lined[0]).toBeLessThan(bare[0] - 0.02);
+      // The hairline's share is what it is without a tint: the alpha is the untinted alpha.
+      expect(lined[3]).toBeCloseTo(shade(...flank, lensOf("switch", {}, look), flat(0.5), PILL, 0.25)[3], 6);
+      // A hairline with no ring under it is black.
+      const lone = shade(
+        ...flank,
+        lensOf("switch", { tint: tintOf({ shadow: [1, 1, 1], shadowScale: 0 }) }, look),
+        flat(0.5),
+        PILL,
+        0.25,
+      );
+      expect(lone[3]).toBeGreaterThan(0.05);
+      expect(lone.slice(0, 3)).toEqual([0, 0, 0]);
+      // Together: the hairline over the ring, each covering what the other leaves.
+      expect(lined[3]).toBeCloseTo(bare[3] + lone[3] * (1 - bare[3]), 6);
+      expect(lined[0]).toBeCloseTo(bare[0] * (1 - lone[3]), 6);
+    });
+
+    it("shows beside the lens in a pixel the lens only partly covers", () => {
+      // On the lens's drawn edge at the bottom: half lens, half what is around it.
+      const edge: [number, number] = [PILL.cx, PILL.cy + PILL.hy - 0.5];
+      const look = { ...noLine, shadowOffset: 0, shadowWidth: 30, shadow: 5 };
+      const black = shade(...edge, lensOf("switch", { tint: tintOf() }, look), flat(0.5), PILL, 0.25);
+      const white = shade(
+        ...edge,
+        lensOf("switch", { tint: tintOf({ shadow: [1, 1, 1] }) }, look),
+        flat(0.5),
+        PILL,
+        0.25,
+      );
+      expect(black[3]).toBeCloseTo(white[3], 7);
+      const cover = shade(...edge, lensOf("switch", {}, { ...look, shadow: 0 }), flat(0.5), PILL, 0.25)[3];
+      expect(cover).toBeGreaterThan(0.3);
+      expect(cover).toBeLessThan(0.7);
+      // The ring's alpha outside the lens's share of the pixel, in the ring's colour.
+      const ring = (white[3] - cover) / (1 - cover);
+      expect(ring).toBeGreaterThan(0.2);
+      for (let channel = 0; channel < 3; channel += 1) {
+        expect(white[channel] - black[channel]).toBeCloseTo(ring * (1 - cover), 5);
+      }
+      // Each channel has its own share of it.
+      const amber = shade(
+        ...edge,
+        lensOf("switch", { tint: tintOf({ shadow: [1, 0.5, 0] }) }, look),
+        flat(0.5),
+        PILL,
+        0.25,
+      );
+      expect(amber[0] - black[0]).toBeCloseTo(ring * (1 - cover), 5);
+      expect(amber[1] - black[1]).toBeCloseTo(0.5 * ring * (1 - cover), 5);
+      expect(amber[2] - black[2]).toBeCloseTo(0, 6);
+    });
+
+    it("a resting lens has none, tinted or not", () => {
+      const tint = tintOf({ shadow: [1, 1, 1], shadowScale: 3 });
+      expect(shade(...below, lensOf("switch", { lift: 0, tint }))).toEqual([0, 0, 0, 0]);
+    });
+  });
+
+  it("draws a named tint: the lens takes its colour", () => {
+    const rose = glassThumbTint("rose");
+    const got = shade(...inside, lensOf("switch", { tint: rose }), flat(0.5));
+    const plain = shade(...inside, lensOf("switch"), flat(0.5));
+    // Rose: a pink fill at 15%.
+    expect(got[0]).toBeGreaterThan(plain[0] + 0.04);
+    expect(got[0]).toBeGreaterThan(got[1] + 0.04);
+    for (const value of got) expect(Number.isFinite(value)).toBe(true);
+  });
+
+  it("stays within 0..1 everywhere, whatever the tint", () => {
+    const loud = tintOf({
+      fill: [1, 0, 1, 0.7],
+      saturation: 3,
+      border: [0, 1, 0, 1],
+      glow: [1, 1, 0, 1],
+      shadow: [1, 0.5, 0],
+      shadowScale: 3.5,
+    });
+    for (const kind of ["switch", "slider"] as const) {
+      everyPixel((x, y) => {
+        for (const value of shade(x, y, lensOf(kind, { tint: loud }), ramp, PILL, 0.5)) {
+          expect(value).toBeGreaterThanOrEqual(0);
+          expect(value).toBeLessThanOrEqual(1);
+        }
+      });
+    }
+  });
+
+  it("does not change the tint", () => {
+    const tint = tintOf({
+      fill: [1, 0, 0, 0.5],
+      border: [0, 1, 0, 1],
+      glow: [0, 0, 1, 1],
+      shadow: [1, 1, 1],
+    });
+    const before = JSON.stringify(tint);
+    everyPixel((x, y) => shade(x, y, lensOf("slider", { tint }), ramp));
+    expect(JSON.stringify(tint)).toBe(before);
   });
 });

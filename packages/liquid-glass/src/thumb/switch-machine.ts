@@ -69,9 +69,20 @@ export interface GlassThumbSwitchMachine {
   readonly dragging: boolean;
 }
 
+export interface GlassThumbSwitchMachineOptions {
+  /** Asked whenever motion would start: true leaves out every spring. */
+  reducedMotion?: () => boolean;
+  /**
+   * Asked every frame: false keeps the lens's shape still (no stretch with
+   * its speed, no pull past an end of the track). The thumb still lifts and
+   * travels on its springs. Not part of the port. Default: it deforms.
+   */
+  deformation?: () => boolean;
+}
+
 export function createGlassThumbSwitchMachine(
   checked: boolean,
-  options: { reducedMotion?: () => boolean } = {},
+  options: GlassThumbSwitchMachineOptions = {},
 ): GlassThumbSwitchMachine {
   let layout: GlassThumbSwitchLayout = { width: 0, travel: 0, rtl: false };
   let current = checked;
@@ -93,6 +104,7 @@ export function createGlassThumbSwitchMachine(
     landing: boolean;
   } | null = null;
   const reduced = (): boolean => options.reducedMotion?.() ?? false;
+  const deforms = (): boolean => options.deformation?.() ?? true;
 
   const goTo = (target: number, dragging = false): void => {
     if (reduced()) springSet(position, target);
@@ -129,7 +141,7 @@ export function createGlassThumbSwitchMachine(
     const speed = lastPosition !== null && dt > 0 ? Math.abs(along - lastPosition) / dt : 0;
     lastPosition = along;
     const target = Math.min(config.stretchMax, speed * config.stretchPerSpeed) * progress;
-    if (!still && progress > 0) {
+    if (!still && progress > 0 && deforms()) {
       if (target !== stretch.target) springTo(stretch, target, config.stretchSpring);
       stepSpring(stretch, dt);
     } else if (stretch.active || stretch.value !== 0) springSet(stretch, 0);
@@ -182,7 +194,7 @@ export function createGlassThumbSwitchMachine(
       const delta = (x - drag.x) * (layout.rtl ? -1 : 1);
       const at = drag.origin + delta / layout.travel;
       const edge = clamp(at, 0, 1);
-      const pull = reduced() ? 0 : rubberBand(at - edge, config.pullLimit);
+      const pull = reduced() || !deforms() ? 0 : rubberBand(at - edge, config.pullLimit);
       goTo(edge + pull, true);
     },
     release(commit, now) {
@@ -229,7 +241,8 @@ export function createGlassThumbSwitchMachine(
       // Keep the rubber band under tension after the pointer stops. The value
       // still commits only once, and never leaves the two logical stops.
       const excess = position.value - clamp(position.value, 0, 1);
-      const strain = Math.min(1, Math.abs(excess) / config.pullLimit);
+      // (A thumb that does not deform may still overshoot an end on its spring: no strain in that.)
+      const strain = deforms() ? Math.min(1, Math.abs(excess) / config.pullLimit) : 0;
       const offset = position.value * direction;
       return {
         ...frame,

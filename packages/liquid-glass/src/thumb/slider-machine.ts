@@ -90,8 +90,26 @@ export interface GlassThumbSliderMachine {
   readonly pressed: boolean;
 }
 
+export interface GlassThumbSliderMachineOptions {
+  /** Asked every frame: true leaves out every spring. */
+  reducedMotion?: () => boolean;
+  /**
+   * Asked every frame: false keeps the lens's shape still and on the thumb
+   * (no pull past an end of the track, nothing that follows its speed). The
+   * thumb still lifts and follows the value on its springs. Not part of the
+   * port. Default: it deforms.
+   */
+  deformation?: () => boolean;
+  /**
+   * Asked every frame: false leaves out what follows the thumb's speed (the
+   * lens lengthening and trailing behind), and keeps the pull past an end.
+   * Not part of the port. Default: it lags.
+   */
+  lag?: () => boolean;
+}
+
 export function createGlassThumbSliderMachine(
-  options: { reducedMotion?: () => boolean } = {},
+  options: GlassThumbSliderMachineOptions = {},
 ): GlassThumbSliderMachine {
   const lift = createLift();
   const travel = createThumbSpring();
@@ -125,6 +143,8 @@ export function createGlassThumbSliderMachine(
     },
     advance(dt, now, position, excess = 0) {
       const reduced = options.reducedMotion?.() ?? false;
+      const deforms = options.deformation?.() ?? true;
+      const lags = deforms && (options.lag?.() ?? true);
       if (reduced) {
         liftSnap(lift, pressed);
         springSet(pull, 0);
@@ -133,7 +153,7 @@ export function createGlassThumbSliderMachine(
         // from the actual press, even if a frame was missed.
         stepLift(lift, Math.max(0, now - liftAt) / 1000, slider.lift);
         liftAt = Math.max(liftAt, now);
-        const edge = pressed ? rubberBand(excess, slider.pullLimit) : 0;
+        const edge = pressed && deforms ? rubberBand(excess, slider.pullLimit) : 0;
         if (edge !== pull.target) springTo(pull, edge, slider.edge);
         stepSpring(pull, dt);
       }
@@ -155,22 +175,30 @@ export function createGlassThumbSliderMachine(
         const duration = Math.min(dt, 0.1);
         const previous = travel.velocity;
         stepSpring(travel, duration);
-        for (let left = duration; left > 0; left -= 1 / THUMB_TUNED_HZ) {
-          const h = Math.min(left, 1 / THUMB_TUNED_HZ);
-          const speed = travel.velocity + (previous - travel.velocity) * (left / duration);
-          velocity = stepRate(velocity.value, velocity.rate, speed * direction, deform.spring, h);
-          stepDeform(shape, speed, deform, h);
-        }
-        // Once the fill stops, judge the remaining wobble in visible pixels.
-        if (
-          !travel.active &&
-          Math.abs(velocity.value * deform.lag) < 0.01 &&
-          Math.abs(velocity.rate * deform.lag) < 0.1
-        )
+        if (lags) {
+          for (let left = duration; left > 0; left -= 1 / THUMB_TUNED_HZ) {
+            const h = Math.min(left, 1 / THUMB_TUNED_HZ);
+            const speed = travel.velocity + (previous - travel.velocity) * (left / duration);
+            velocity = stepRate(velocity.value, velocity.rate, speed * direction, deform.spring, h);
+            stepDeform(shape, speed, deform, h);
+          }
+          // Once the fill stops, judge the remaining wobble in visible pixels.
+          if (
+            !travel.active &&
+            Math.abs(velocity.value * deform.lag) < 0.01 &&
+            Math.abs(velocity.rate * deform.lag) < 0.1
+          )
+            velocity = still;
+        } else {
+          // Nothing follows the thumb's speed: the lens keeps its shape and its place.
           velocity = still;
+          shape.stretch = shape.rate = shape.pace = 0;
+        }
       }
       const speed = travel.velocity * direction;
-      const offset = clamp((velocity.value - speed) * deform.lag, -deform.maxOffset, deform.maxOffset);
+      const offset = lags
+        ? clamp((velocity.value - speed) * deform.lag, -deform.maxOffset, deform.maxOffset)
+        : 0;
       // Holding beyond an end keeps the lens elongated even after the pointer stops.
       const strain = Math.abs(pull.value) / slider.pullLimit;
       const stretch = clamp(shape.stretch + strain * slider.pullStretch, deform.narrowest, deform.widest);

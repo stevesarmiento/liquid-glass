@@ -710,6 +710,33 @@ export function drawGlassPass(
         optics.lightY,
       );
     }
+    // A glass tint over the lens (src/thumb/tint.ts). Without one the shader skips it.
+    const tint = thumb.tint;
+    setUniform2f(gl, p, "u_tintMode", tint ? 1 : 0, tint ? tint.saturation : 1);
+    if (tint) {
+      setUniform4f(gl, p, "u_tintFill", tint.fill[0], tint.fill[1], tint.fill[2], tint.fill[3]);
+      setUniform4f(gl, p, "u_tintBorder", tint.border[0], tint.border[1], tint.border[2], tint.border[3]);
+      setUniform4f(gl, p, "u_tintGlow", tint.glow[0], tint.glow[1], tint.glow[2], tint.glow[3]);
+      setUniform4f(
+        gl,
+        p,
+        "u_tintGlowBox",
+        tint.glowAnchor[0],
+        tint.glowAnchor[1],
+        tint.glowRadii[0],
+        tint.glowRadii[1],
+      );
+      setUniform4f(
+        gl,
+        p,
+        "u_tintGlowShape",
+        tint.glowCore,
+        tint.glowSpread,
+        Math.cos(tint.glowRotation),
+        Math.sin(tint.glowRotation),
+      );
+      setUniform4f(gl, p, "u_tintShadow", tint.shadow[0], tint.shadow[1], tint.shadow[2], tint.shadowScale);
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     addGlassStageTime("glass", glassNow() - startedAt);
     return;

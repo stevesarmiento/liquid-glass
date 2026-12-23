@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 
 import { SLIDER_THUMB } from "./motion";
-import { createGlassThumbSliderMachine, type GlassThumbSliderFrame } from "./slider-machine";
+import {
+  createGlassThumbSliderMachine,
+  type GlassThumbSliderFrame,
+  type GlassThumbSliderMachineOptions,
+} from "./slider-machine";
 import { rubberBand } from "./spring";
 
 const FRAME = 1 / 120;
 const { deform } = SLIDER_THUMB;
 
 /** A machine on a clock: `run` advances it frame by frame and keeps every frame. */
-function harness(options?: { reducedMotion?: () => boolean }) {
+function harness(options?: GlassThumbSliderMachineOptions) {
   const machine = createGlassThumbSliderMachine(options);
   let now = 0;
   const frames: GlassThumbSliderFrame[] = [];
@@ -47,8 +51,8 @@ function harness(options?: { reducedMotion?: () => boolean }) {
 }
 
 /** A pressed thumb, fully lifted and still, at `position`. */
-function lifted(position: number, rtl = false) {
-  const h = harness();
+function lifted(position: number, rtl = false, options?: GlassThumbSliderMachineOptions) {
+  const h = harness(options);
   h.step(position);
   h.machine.press(h.now, rtl);
   h.run(0.5, position);
@@ -497,6 +501,150 @@ describe("createGlassThumbSliderMachine", () => {
       const next = h.step(end);
       expect(Math.abs(next.stretch)).toBeLessThan(0.001);
       expect(next.position).toBe(end);
+    });
+  });
+
+  describe("told not to deform", () => {
+    const deformation = () => false;
+
+    it("lifts and follows the value on its springs as ever", () => {
+      const plain = lifted(50);
+      const stiff = lifted(50, false, { deformation });
+      expect(stiff.frames.map((frame) => frame.progress)).toEqual(
+        plain.frames.map((frame) => frame.progress),
+      );
+      plain.run(0.3, 120);
+      stiff.run(0.3, 120);
+      expect(stiff.frames.map((frame) => frame.position)).toEqual(
+        plain.frames.map((frame) => frame.position),
+      );
+      // It eased there: the follow spring is still the thumb's.
+      const eased = stiff.frames.slice(-36).map((frame) => frame.position);
+      expect(eased[0]).toBeGreaterThan(50);
+      expect(eased[0]).toBeLessThan(120);
+    });
+
+    it("keeps the lens's shape and place however fast it is dragged", () => {
+      const h = lifted(50, false, { deformation });
+      const start = h.frames.length;
+      const end = h.sweep(0.3, 50, 1000);
+      h.run(2, end);
+      for (const frame of h.frames.slice(start)) {
+        expect(frame.stretch).toBe(0);
+        expect(frame.lensOffset).toBe(0);
+        expect(frame.pull).toBe(0);
+      }
+      // Moving only while the thumb travels: there is no wobble to wait out.
+      const rested = h.frames.slice(start).findIndex((frame) => !frame.moving);
+      const plain = lifted(50);
+      const plainStart = plain.frames.length;
+      plain.run(2, plain.sweep(0.3, 50, 1000));
+      expect(rested).toBeLessThan(plain.frames.slice(plainStart).findIndex((frame) => !frame.moving));
+      expect(h.frames[h.frames.length - 1]).toEqual({
+        progress: 1,
+        position: end,
+        lensOffset: 0,
+        pull: 0,
+        stretch: 0,
+        moving: false,
+      });
+    });
+
+    it("does not follow a pointer past an end", () => {
+      const h = lifted(100, false, { deformation });
+      const start = h.frames.length;
+      h.run(1, 100, 30);
+      h.run(1, 100, -1e7);
+      for (const frame of h.frames.slice(start)) {
+        expect(frame.pull).toBe(0);
+        expect(frame.stretch).toBe(0);
+        expect(frame.moving).toBe(false);
+      }
+    });
+
+    it("turned off in the middle of a pull, lets the pull spring back and drops the wobble", () => {
+      let deforms = true;
+      const h = lifted(100, false, { deformation: () => deforms });
+      const end = h.sweep(0.2, 100, 1500);
+      // A tenth of a second past the end: pulled most of the way, and still wobbling from the sweep.
+      const pulled = h.run(0.1, end, 30).pull;
+      expect(pulled).toBeGreaterThan(3);
+      expect(h.frames[h.frames.length - 1].lensOffset).not.toBe(0);
+
+      deforms = false;
+      const first = h.step(end, 30);
+      expect(first.stretch).toBeCloseTo(
+        (Math.abs(first.pull) / SLIDER_THUMB.pullLimit) * SLIDER_THUMB.pullStretch,
+        9,
+      );
+      expect(first.lensOffset).toBe(0);
+      // The pull springs back from where it was, rather than snapping.
+      expect(first.pull).toBeGreaterThan(3);
+      expect(h.run(2, end, 30)).toMatchObject({ pull: 0, stretch: 0, lensOffset: 0, moving: false });
+
+      // And on again: the pull comes back.
+      deforms = true;
+      expect(h.run(2, end, 30).pull).toBeCloseTo(rubberBand(30, SLIDER_THUMB.pullLimit), 6);
+    });
+
+    it("says so whatever the lag option says", () => {
+      const h = lifted(50, false, { deformation, lag: () => true });
+      const start = h.frames.length;
+      h.run(1, h.sweep(0.3, 50, 1000), 20);
+      expect(h.frames.slice(start).every((f) => f.stretch === 0 && f.lensOffset === 0 && f.pull === 0)).toBe(
+        true,
+      );
+    });
+  });
+
+  describe("told not to lag", () => {
+    const lag = () => false;
+
+    it("keeps the lens's shape and place while it is dragged", () => {
+      const h = lifted(50, false, { lag });
+      const start = h.frames.length;
+      const end = h.sweep(0.3, 50, 1000);
+      const last = h.run(2, end);
+      for (const frame of h.frames.slice(start)) {
+        expect(frame.stretch).toBe(0);
+        expect(frame.lensOffset).toBe(0);
+      }
+      expect(last).toMatchObject({ position: end, moving: false });
+      // The thumb itself moved as it does with the lag: same springs.
+      const plain = lifted(50);
+      const plainStart = plain.frames.length;
+      plain.run(2, plain.sweep(0.3, 50, 1000));
+      expect(h.frames.slice(start).map((frame) => frame.position)).toEqual(
+        plain.frames.slice(plainStart).map((frame) => frame.position),
+      );
+    });
+
+    it("still pulls past an end like a rubber band, and elongates there", () => {
+      const h = lifted(100, false, { lag });
+      const frame = h.run(2, 100, 30);
+      const pull = rubberBand(30, SLIDER_THUMB.pullLimit);
+      expect(frame.pull).toBeCloseTo(pull, 6);
+      expect(frame.stretch).toBeCloseTo((pull / SLIDER_THUMB.pullLimit) * SLIDER_THUMB.pullStretch, 6);
+      expect(frame.lensOffset).toBe(0);
+    });
+
+    it("turned off mid-drag drops the wobble at once, and on again starts from still", () => {
+      let lags = true;
+      const h = lifted(50, false, { lag: () => lags });
+      const end = h.sweep(0.2, 50, 1500);
+      const before = h.frames[h.frames.length - 1];
+      expect(before.stretch).toBeGreaterThan(0.05);
+      expect(before.lensOffset).not.toBe(0);
+
+      lags = false;
+      const held = h.step(end);
+      expect(held.stretch).toBe(0);
+      expect(held.lensOffset).toBe(0);
+
+      lags = true;
+      const next = h.step(end);
+      // One frame of following the speed again: nowhere near where the wobble was.
+      expect(Math.abs(next.stretch)).toBeLessThan(before.stretch / 4);
     });
   });
 
