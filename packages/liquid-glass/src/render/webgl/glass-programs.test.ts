@@ -17,6 +17,7 @@ import {
   setUniform4f,
   type GlassProgram,
 } from "./glass-programs";
+import { GLASS_PROGRAM_KINDS, glassFragmentSource, type GlassProgramKind } from "./shaders";
 import { createStubGl } from "./test-stub-gl";
 
 afterEach(() => {
@@ -85,10 +86,73 @@ describe("glassUniformNames", () => {
       "u_tintShadow",
     ]);
   });
+
+  it("gives the surface program 28 too: the thumb's without three that are only a thumb's, and three of its own", () => {
+    const surface = glassUniformNames("surface");
+    const thumb = glassUniformNames("thumb");
+    expect(surface).toHaveLength(28);
+    expect(new Set(surface).size).toBe(28);
+    const scene = [
+      "u_scene",
+      "u_sceneSize",
+      "u_sceneUv",
+      "u_viewportOrigin",
+      "u_viewportSize",
+      "u_outputRect",
+    ];
+    for (const kind of ["rect", "merged"] as const) {
+      expect(surface.filter((name) => glassUniformNames(kind).includes(name))).toEqual(scene);
+    }
+    expect(surface.filter((name) => !scene.includes(name))).toEqual([
+      "u_box",
+      "u_corner",
+      "u_state",
+      "u_lighting",
+      "u_shadow",
+      "u_edge",
+      "u_rest",
+      "u_opticsMode",
+      "u_optics",
+      "u_opticsDome",
+      "u_opticsLight",
+      "u_opticsLightShape",
+      "u_tintMode",
+      "u_tintFill",
+      "u_tintBorder",
+      "u_tintGlow",
+      "u_tintGlowBox",
+      "u_tintGlowShape",
+      "u_tintShadow",
+      "u_tone",
+      "u_colour",
+      "u_cast",
+    ]);
+    // 25 it shares with the thumb program, in the thumb's order.
+    expect(surface.filter((name) => thumb.includes(name))).toEqual(
+      thumb.filter((name) => !["u_pinch", "u_rim", "u_face"].includes(name)),
+    );
+    expect(thumb.filter((name) => !surface.includes(name))).toEqual(["u_pinch", "u_rim", "u_face"]);
+    expect(surface.filter((name) => !thumb.includes(name))).toEqual(["u_tone", "u_colour", "u_cast"]);
+    // The thumb program has none of the surface's.
+    for (const kind of ["rect", "merged", "thumb"] as const) {
+      for (const name of ["u_tone", "u_colour", "u_cast"]) {
+        expect(glassUniformNames(kind) as readonly string[], `${kind}: ${name}`).not.toContain(name);
+      }
+    }
+  });
+
+  it("hands out a list of its own each time: changing one changes no program", () => {
+    for (const kind of GLASS_PROGRAM_KINDS) {
+      const names = glassUniformNames(kind) as string[];
+      const length = names.length;
+      names.push("u_not_a_uniform");
+      expect(glassUniformNames(kind), kind).toHaveLength(length);
+    }
+  });
 });
 
 describe("createGlassProgram", () => {
-  it.each(["rect", "merged", "thumb"] as const)("looks up exactly the uniforms of the %s kind", (kind) => {
+  it.each(GLASS_PROGRAM_KINDS)("looks up exactly the uniforms of the %s kind", (kind) => {
     const { gl } = createStubGl();
     const asked: string[] = [];
     const lookup = vi.spyOn(gl, "getUniformLocation").mockImplementation((_program, name) => {
@@ -108,6 +172,23 @@ describe("createGlassProgram", () => {
   it("starts with no value recorded for any uniform", () => {
     const { program } = makeProgram();
     expect(program.values.every((value) => Number.isNaN(value))).toBe(true);
+  });
+
+  it("gives a surface program a place for its own three uniforms, and none for the thumb's three", () => {
+    const stub = createStubGl();
+    const surface = createGlassProgram(stub.gl, "surface", stub.gl.createProgram()!);
+    const thumb = createGlassProgram(stub.gl, "thumb", stub.gl.createProgram()!);
+    const located = (program: GlassProgram) =>
+      program.locations.filter(Boolean).map((location) => (location as unknown as { name: string }).name);
+    expect(located(surface).sort()).toEqual([...glassUniformNames("surface")].sort());
+    expect(located(thumb).sort()).toEqual([...glassUniformNames("thumb")].sort());
+    // One slot per uniform across all kinds: the two programs agree on where each shared one is.
+    expect(surface.locations).toHaveLength(thumb.locations.length);
+    surface.locations.forEach((location, slot) => {
+      const other = thumb.locations[slot] as unknown as { name: string } | null;
+      if (location && other) expect((location as unknown as { name: string }).name).toBe(other.name);
+    });
+    expect(surface.values).toHaveLength(surface.locations.length * 4);
   });
 });
 
@@ -243,6 +324,30 @@ describe("uniform setters", () => {
     setUniform1f(stub.gl, program, "u_radius", 3);
     expect(stub.uniformCalls[0].name).toBe("u_radius");
   });
+
+  it("send the surface program's own uniforms to their own places, each remembered apart", () => {
+    const stub = createStubGl();
+    const program = createGlassProgram(stub.gl, "surface", stub.gl.createProgram()!);
+    stub.uniformCalls.length = 0;
+    for (let i = 0; i < 2; i += 1) {
+      setUniform4f(stub.gl, program, "u_tone", 1, 2, 3, 4);
+      setUniform4f(stub.gl, program, "u_colour", 1, 2, 3, 4);
+      setUniform4f(stub.gl, program, "u_cast", 1, 2, 3, 4);
+      // One the thumb program has too, with another meaning here.
+      setUniform4f(stub.gl, program, "u_state", 1, 2, 3, 4);
+      setUniform2f(stub.gl, program, "u_edge", 1, 2);
+    }
+    expect(stub.uniformCalls.map((call) => [call.name, call.values])).toEqual([
+      ["u_tone", [1, 2, 3, 4]],
+      ["u_colour", [1, 2, 3, 4]],
+      ["u_cast", [1, 2, 3, 4]],
+      ["u_state", [1, 2, 3, 4]],
+      ["u_edge", [1, 2]],
+    ]);
+    setUniform4f(stub.gl, program, "u_cast", 1, 2, 3, 5);
+    expect(stub.uniformCalls).toHaveLength(6);
+    expect(stub.uniformCalls[5]).toMatchObject({ name: "u_cast", values: [1, 2, 3, 5] });
+  });
 });
 
 /** A set over a stub context, and how many programs were created through it. */
@@ -297,6 +402,46 @@ describe("requestGlassProgram, where the browser cannot build in the background"
     expect(programs.map((program) => program.deleted)).toEqual([true, true, true]);
   });
 
+  it("builds the surface program like the other three, from its own fragment shader", () => {
+    const { gl, set, programs } = makeSet(false);
+    const surface = requestGlassProgram(gl, set, "surface") as GlassProgram;
+    expect(surface.kind).toBe("surface");
+    expect(programs.map((program) => program.kind)).toEqual(["surface"]);
+    expect(programs[0].fragment).toBe(glassFragmentSource("surface"));
+    expect(surface.program).toBe(programs[0]);
+    expect(set.ready.surface).toBe(surface);
+    expect(set.ready.thumb).toBeUndefined();
+    expect(requireGlassProgram(gl, set, "surface")).toBe(surface);
+    expect(requestGlassProgram(gl, set, "surface")).toBe(surface);
+    expect(programs).toHaveLength(1);
+    // The thumb program is the same file, and still a program of its own.
+    const thumb = requestGlassProgram(gl, set, "thumb") as GlassProgram;
+    expect(thumb).not.toBe(surface);
+    expect(thumb.program).not.toBe(surface.program);
+    expect(programs[1].fragment).toBe(glassFragmentSource("thumb"));
+    requestGlassProgram(gl, set, "rect");
+    requestGlassProgram(gl, set, "merged");
+    expect(programs.map((program) => program.kind)).toEqual(["surface", "thumb", "rect", "merged"]);
+    // And all four are released together.
+    deleteGlassPrograms(gl, set);
+    expect(programs.map((program) => program.deleted)).toEqual([true, true, true, true]);
+    expect(set.ready).toEqual({});
+  });
+
+  it.each(GLASS_PROGRAM_KINDS)(
+    "builds the %s program from that kind's fragment source, and no other",
+    (kind) => {
+      const { gl, set, programs } = makeSet(false);
+      const program = requireGlassProgram(gl, set, kind);
+      expect(program.kind).toBe(kind);
+      expect(programs).toHaveLength(1);
+      expect(programs[0].fragment).toBe(glassFragmentSource(kind));
+      expect(programs[0].kind).toBe(kind);
+      const others = GLASS_PROGRAM_KINDS.filter((other): other is GlassProgramKind => other !== kind);
+      for (const other of others) expect(set.ready[other], other).toBeUndefined();
+    },
+  );
+
   it("counts the build in the perf snapshot", () => {
     const { gl, set } = makeSet(false);
     resetGlassPerfCounters();
@@ -335,6 +480,23 @@ describe("requestGlassProgram, where the browser builds in the background", () =
     expect(programs).toHaveLength(1);
     // The one status read happened after completion, so it did not wait.
     expect(compile.statusQueries).toBe(1);
+  });
+
+  it("starts the surface program's build without waiting, and hands it over once it is done", () => {
+    const { gl, set, programs, compile } = makeSet(true);
+    expect(requestGlassProgram(gl, set, "surface")).toBeNull();
+    expect(requestGlassProgram(gl, set, "surface")).toBeNull();
+    expect(programs.map((program) => program.kind)).toEqual(["surface"]);
+    expect(compile.statusQueries).toBe(0);
+    expect(glassProgramsSettled(set)).toBe(false);
+    // The thumb program is not the one being built.
+    expect(set.building.thumb).toBeUndefined();
+    compile.complete = true;
+    const surface = requestGlassProgram(gl, set, "surface") as GlassProgram;
+    expect(surface.kind).toBe("surface");
+    expect(surface.program).toBe(programs[0]);
+    expect(programs).toHaveLength(1);
+    expect(set.building.surface).toBeUndefined();
   });
 
   it("builds one kind while the other is already in use", () => {
@@ -426,6 +588,18 @@ describe("a glass program that does not build", () => {
     expect(() => requestGlassProgram(gl, set, "merged")).toThrow();
     compile.linkOk = true;
     expect(requestGlassProgram(gl, set, "rect")).not.toBeNull();
+  });
+
+  it("a surface program that does not build is remembered, and leaves the thumb program usable", () => {
+    const { gl, set, compile, programs } = makeSet(false);
+    compile.linkOk = false;
+    expect(() => requestGlassProgram(gl, set, "surface")).toThrow(/Program link failed/);
+    expect(programs[0].deleted).toBe(true);
+    compile.linkOk = true;
+    expect(() => requireGlassProgram(gl, set, "surface")).toThrow(/The surface glass program did not build/);
+    expect(programs).toHaveLength(1);
+    expect(set.ready.surface).toBeUndefined();
+    expect((requestGlassProgram(gl, set, "thumb") as GlassProgram).kind).toBe("thumb");
   });
 
   it("is found when a background build completes", () => {

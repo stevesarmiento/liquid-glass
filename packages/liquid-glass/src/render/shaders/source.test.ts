@@ -5,6 +5,8 @@ import downsampleFragment from "./downsample.frag.glsl?raw";
 import glassFragment from "./glass.frag.glsl?raw";
 import quadVertex from "./quad.vert.glsl?raw";
 import { shaderSource } from "./source";
+import { preprocess } from "./test-preprocess";
+import thumbFragment from "./thumb.frag.glsl?raw";
 
 describe("shaderSource", () => {
   it("puts #version on the first line, then the body", () => {
@@ -72,5 +74,49 @@ describe("the .glsl files", () => {
     for (const body of [glassFragment, downsampleFragment, blurFragment]) {
       expect(body).toContain("precision highp float;");
     }
+  });
+
+  describe("thumb.frag.glsl, which is the thumb program and the surface program", () => {
+    it("is imported as text and obeys the same rules as the others", () => {
+      expect(typeof thumbFragment).toBe("string");
+      expect(thumbFragment).toContain("void main()");
+      expect(thumbFragment).not.toContain("#version");
+      expect(thumbFragment).not.toContain("#line");
+      expect(thumbFragment.endsWith("\n")).toBe(true);
+      // eslint-disable-next-line no-control-regex
+      expect(/^[\x09\x0a\x20-\x7e]*$/.test(thumbFragment)).toBe(true);
+      expect(thumbFragment).toContain("precision highp float;");
+    });
+
+    it("tests one flag, SURFACE, which shaderSource defines either way", () => {
+      const tested = [...thumbFragment.matchAll(/^\s*#\s*(\w+)\s*(.*)$/gm)].map((match) => [
+        match[1],
+        match[2],
+      ]);
+      expect(new Set(tested.map(([directive]) => directive))).toEqual(new Set(["if", "else", "endif"]));
+      expect(new Set(tested.filter(([directive]) => directive === "if").map(([, name]) => name))).toEqual(
+        new Set(["SURFACE"]),
+      );
+      // The file defines nothing itself: without the flag it does not preprocess.
+      expect(() => preprocess(shaderSource(thumbFragment))).toThrow(/undefined name: SURFACE/);
+      expect(shaderSource(thumbFragment, { SURFACE: false })).toContain("#define SURFACE 0\n#line 1\n");
+      expect(shaderSource(thumbFragment, { SURFACE: true })).toContain("#define SURFACE 1\n#line 1\n");
+    });
+
+    it("leaves a whole program either way: each branch closed, one main, one output", () => {
+      for (const flag of [false, true]) {
+        const effective = preprocess(shaderSource(thumbFragment, { SURFACE: flag }));
+        expect(effective.match(/void main\(\)/g), `${flag}`).toHaveLength(1);
+        expect(effective.match(/o_color = /g), `${flag}`).toHaveLength(1);
+        // Braces balance in what is left: no branch was cut through a function.
+        const code = effective.replace(/\/\/.*$/gm, "");
+        expect(code.split("{").length, `${flag}`).toBe(code.split("}").length);
+        expect(code.split("(").length, `${flag}`).toBe(code.split(")").length);
+      }
+      // And the two are not the same program.
+      expect(preprocess(shaderSource(thumbFragment, { SURFACE: true }))).not.toBe(
+        preprocess(shaderSource(thumbFragment, { SURFACE: false })),
+      );
+    });
   });
 });

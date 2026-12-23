@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
+import { normalizeLensParams } from "../engine/defaults";
+import { NEUTRAL_DISPLACEMENT_MAP } from "../render/contract";
+import { boxMatchedSigma, planBlur } from "../render/webgl/blur";
 import type { WebglGlassDrawInput } from "../render/webgl/renderer";
+import { glassSurfaceLook, surfaceBlurRadiusPx, surfaceFrostGamma } from "../surface/look";
 import {
   BLUR_PROBE_RATIOS,
   BLUR_PROBE_SIZES,
@@ -8,7 +12,14 @@ import {
   makeScene,
   makeSolidScene,
 } from "./fixtures";
-import { blurError, idealFit, idealGaussianBlur, targetSigma, type BlurError } from "./ideal-blur";
+import {
+  blurError,
+  idealFit,
+  idealGaussianBlur,
+  targetSigma,
+  type BlurError,
+  type FloatGrid,
+} from "./ideal-blur";
 import { createGlassCompositor } from "../render/compositor";
 import { diffPixels, pixelAt, readCanvas, type PixelGrid } from "./pixels";
 import { renderReference } from "./reference";
@@ -308,5 +319,213 @@ describe("blur — sharing the scratch buffer", () => {
         );
       }
     }
+  });
+});
+
+describe("blur — averaged in a gamma (the scene behind a frosted surface)", () => {
+  /**
+   * A draw that shows a frosted scene and nothing else: a surface of clear glass (no tone) with
+   * no hairline and no shadow, square, whose box reaches 40 px past the scene on every side, so
+   * the rim's bend and the shade inside the edge stay outside the picture. What comes out is
+   * what the surface pass reads from the blur stage, raised to the inverse of the gamma.
+   */
+  function makeFrostProbeInput(options: {
+    frost: number;
+    gamma: number;
+    pixelRatio: number;
+    sceneWidth?: number;
+    sceneHeight?: number;
+    seed?: number;
+    scene?: HTMLCanvasElement;
+  }): WebglGlassDrawInput {
+    const { pixelRatio } = options;
+    const sceneWidth = options.sceneWidth ?? 240;
+    const sceneHeight = options.sceneHeight ?? 120;
+    const look = {
+      ...glassSurfaceLook({ material: "clear" }),
+      frost: options.frost,
+      frostGamma: options.gamma,
+      smoothing: 0,
+      hairline: 0,
+      shadow: 0,
+    };
+    const width = sceneWidth + 80;
+    const height = sceneHeight + 80;
+    return {
+      scene:
+        options.scene ??
+        makeScene(
+          Math.round(sceneWidth * pixelRatio),
+          Math.round(sceneHeight * pixelRatio),
+          options.seed ?? 0,
+        ),
+      map: NEUTRAL_DISPLACEMENT_MAP,
+      // The lens's own blur is not a surface's: the look's frost is.
+      lens: normalizeLensParams({ width, height, radius: 0, blur: 0 }),
+      geometry: { left: -40, top: -40, width, height, radius: 0 },
+      sceneWidth,
+      sceneHeight,
+      viewport: { left: 0, top: 0, width: sceneWidth, height: sceneHeight },
+      fit: "fill",
+      pixelRatio,
+      surface: { look },
+    };
+  }
+
+  /** `grid` with its colour raised to `power` (alpha as it is), in floating point. */
+  function raised(grid: PixelGrid | FloatGrid, power: number): FloatGrid {
+    const data = new Float32Array(grid.data.length);
+    for (let i = 0; i < data.length; i += 1) {
+      data[i] = i % 4 === 3 ? grid.data[i] : Math.pow(grid.data[i] / 255, power) * 255;
+    }
+    return { width: grid.width, height: grid.height, data };
+  }
+
+  /** The exact frost: each colour raised to the gamma, an exact Gaussian of that, and the inverse power. */
+  function idealFrost(scene: PixelGrid | FloatGrid, sigma: number, gamma: number): Float32Array {
+    const blurred = idealGaussianBlur(raised(scene, gamma), sigma);
+    return raised({ width: scene.width, height: scene.height, data: blurred }, 1 / gamma).data;
+  }
+
+  /** The sigma, in scene pixels, the blur stage aims for behind this draw, and whether it downsamples for it. */
+  function frostPlan(input: WebglGlassDrawInput): { sigma: number; gamma: number; downsampled: boolean } {
+    const pixelRatio = input.pixelRatio ?? 1;
+    const look = input.surface!.look;
+    const radius = surfaceBlurRadiusPx(look, pixelRatio);
+    const plan = planBlur(
+      Math.round(input.sceneWidth * pixelRatio),
+      Math.round(input.sceneHeight * pixelRatio),
+      radius,
+    );
+    return {
+      sigma: boxMatchedSigma(radius),
+      gamma: surfaceFrostGamma(look, pixelRatio),
+      downsampled: plan.padX > 0,
+    };
+  }
+
+  function frostError(input: WebglGlassDrawInput): { error: BlurError; plain: BlurError } {
+    const { sigma, gamma } = frostPlan(input);
+    const scene = readCanvas(input.scene as HTMLCanvasElement);
+    const output = renderReference(input);
+    return {
+      error: blurError(idealFrost(scene, sigma, gamma), output),
+      // How far the same picture is from the scene averaged as plain colour.
+      plain: blurError(idealGaussianBlur(scene, sigma), output),
+    };
+  }
+
+  // Light glass averages in 1.4, dark glass in 0.8. Frosts of 10 CSS px (regular glass: always
+  // on a cell grid) and of 1.5 (too small to be downsampled at any of these pixel ratios).
+  for (const pixelRatio of BLUR_PROBE_RATIOS) {
+    for (const gamma of [1.4, 0.8]) {
+      it(`a frost of 10 px in gamma ${gamma} at ${pixelRatio}x, downsampled`, () => {
+        const input = makeFrostProbeInput({ frost: 10, gamma, pixelRatio });
+        expect(frostPlan(input)).toMatchObject({ gamma, downsampled: true });
+        const { error, plain } = frostError(input);
+        expectClose(error, `frost 10, gamma ${gamma} @${pixelRatio}x`);
+        // The gamma is what makes it close: the plain average is several levels off everywhere.
+        expect(plain.mean).toBeGreaterThan(6 * MAX_MEAN_ERROR);
+      });
+
+      it(`a frost of 1.5 px in gamma ${gamma} at ${pixelRatio}x, at device resolution`, () => {
+        const input = makeFrostProbeInput({ frost: 1.5, gamma, pixelRatio });
+        expect(frostPlan(input)).toMatchObject({ gamma, downsampled: false });
+        const { error, plain } = frostError(input);
+        expectClose(error, `frost 1.5, gamma ${gamma} @${pixelRatio}x`);
+        expect(plain.mean).toBeGreaterThan(3 * MAX_MEAN_ERROR);
+      });
+
+      // The source is raised to the gamma as it is read, texel by texel, before it is fitted
+      // to the scene; under a heavy frost that fit is a pass of its own, and the pass after it
+      // must not raise what it reads again.
+      for (const frost of [10, 1.5]) {
+        it(`a source four times finer than the scene, frost ${frost} px in gamma ${gamma} at ${pixelRatio}x`, () => {
+          const sceneW = 120 * pixelRatio;
+          const sceneH = 60 * pixelRatio;
+          const source = makeScene(sceneW * 4, sceneH * 4, 2);
+          const input = makeFrostProbeInput({
+            frost,
+            gamma,
+            pixelRatio,
+            sceneWidth: 120,
+            sceneHeight: 60,
+            scene: source,
+          });
+          const plan = frostPlan(input);
+          expect(plan).toMatchObject({ gamma, downsampled: frost === 10 });
+          // The gamma-averaged fit to scene resolution, then the exact blur, then the inverse power.
+          const powered = raised(readCanvas(source), gamma) as unknown as PixelGrid;
+          const fitted = idealFit(powered, sceneW, sceneH, "fill");
+          const blurred = idealGaussianBlur(fitted, plan.sigma);
+          const ideal = raised({ width: sceneW, height: sceneH, data: blurred }, 1 / gamma).data;
+          const output = renderReference(input);
+          expect([output.width, output.height]).toEqual([sceneW, sceneH]);
+          // As for a fitted source without a gamma (see "fitting the source").
+          expectClose(blurError(ideal, output), `finer source, frost ${frost}, gamma ${gamma}`, 0.6, 3);
+          // Raised twice, or not at all, it would be far off: the plain fit and blur is.
+          const plain = idealGaussianBlur(idealFit(readCanvas(source), sceneW, sceneH, "fill"), plan.sigma);
+          expect(blurError(plain, output).mean).toBeGreaterThan(1.5);
+        });
+      }
+    }
+  }
+
+  it("a gamma of 1 is the plain blur: the same picture a lens with that blur reads", () => {
+    for (const pixelRatio of BLUR_PROBE_RATIOS) {
+      const scene = makeScene(240 * pixelRatio, 120 * pixelRatio, 5);
+      const input = makeFrostProbeInput({ frost: 10, gamma: 1, pixelRatio, scene });
+      const { sigma, gamma } = frostPlan(input);
+      expect(gamma).toBe(1);
+      const output = renderReference(input);
+      expectClose(blurError(idealGaussianBlur(readCanvas(scene), sigma), output), `gamma 1 @${pixelRatio}x`);
+      // A lens whose blur comes to the same radius in scene pixels reads the very same texture.
+      const radius = surfaceBlurRadiusPx(input.surface!.look, pixelRatio);
+      const lens = renderReference(makeBlurProbeInput({ blur: radius / pixelRatio, pixelRatio, scene }));
+      const diff = diffPixels(lens, output, 1);
+      expect(diff.sameSize).toBe(true);
+      expect(diff.firstBad, `@${pixelRatio}x: up to ${diff.maxDelta} apart`).toBeNull();
+    }
+  });
+
+  it("a flat colour stays that colour in any gamma", () => {
+    const colour: [number, number, number] = [37, 142, 211];
+    for (const pixelRatio of [1, 2, 3]) {
+      for (const gamma of [1.4, 0.8, 2.5, 0.25]) {
+        for (const frost of [1.5, 10]) {
+          const scene = makeSolidScene(120 * pixelRatio, 60 * pixelRatio, `rgb(${colour.join(",")})`);
+          const output = renderReference(
+            makeFrostProbeInput({ frost, gamma, pixelRatio, sceneWidth: 120, sceneHeight: 60, scene }),
+          );
+          let worst = 0;
+          for (let i = 0; i < output.data.length; i += 4) {
+            for (let c = 0; c < 3; c += 1) worst = Math.max(worst, Math.abs(output.data[i + c] - colour[c]));
+            expect(output.data[i + 3]).toBe(255);
+          }
+          // The power and its inverse meet again, to what 8 bits in between allow.
+          expect(worst, `frost ${frost}, gamma ${gamma} @${pixelRatio}x`).toBeLessThanOrEqual(2);
+        }
+      }
+    }
+  });
+
+  it("leans to the lighter detail above 1 and to the darker below it", () => {
+    // Hard black and white stripes, 4 px each: any average of them is the stripes' mix.
+    const scene = makeSolidScene(240, 120, "#000");
+    const ctx = scene.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    for (let x = 0; x < 240; x += 8) ctx.fillRect(x, 0, 4, 120);
+    const middle = (gamma: number): number => {
+      const output = renderReference(
+        makeFrostProbeInput({ frost: 10, gamma, pixelRatio: 2, sceneWidth: 120, sceneHeight: 60, scene }),
+      );
+      return pixelAt(output, 120, 60)[0];
+    };
+    // Half white: 0.5 ^ (1 / gamma).
+    expect(Math.abs(middle(1) - 128)).toBeLessThanOrEqual(2);
+    expect(Math.abs(middle(1.4) - 255 * Math.pow(0.5, 1 / 1.4))).toBeLessThanOrEqual(2);
+    expect(Math.abs(middle(0.8) - 255 * Math.pow(0.5, 1 / 0.8))).toBeLessThanOrEqual(2);
+    expect(middle(1.4)).toBeGreaterThan(middle(1) + 20);
+    expect(middle(0.8)).toBeLessThan(middle(1) - 15);
   });
 });

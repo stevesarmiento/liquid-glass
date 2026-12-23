@@ -293,6 +293,7 @@ interface DownsampleUniforms {
   borderMax: WebGLUniformLocation | null;
   reach: WebGLUniformLocation | null;
   pairs: WebGLUniformLocation | null;
+  gamma: WebGLUniformLocation | null;
 }
 
 interface BlurUniforms {
@@ -312,6 +313,8 @@ export interface BlurredSceneKey {
   sceneWidth: number;
   sceneHeight: number;
   blurRadiusPx: number;
+  /** The power the scene was averaged in (a frosted surface's). Absent: 1, plain colour. */
+  gamma?: number;
 }
 
 /**
@@ -400,6 +403,7 @@ export function createBlurStage(gl: WebGL2RenderingContext, programs: BlurProgra
       borderMax: gl.getUniformLocation(programs.downsample, "u_borderMax"),
       reach: gl.getUniformLocation(programs.downsample, "u_reach"),
       pairs: gl.getUniformLocation(programs.downsample, "u_pairs"),
+      gamma: gl.getUniformLocation(programs.downsample, "u_gamma"),
     },
     blurProgram: programs.blur,
     blurUniforms: {
@@ -454,7 +458,8 @@ export function blurredSceneMatches(scene: BlurredScene, key: BlurredSceneKey): 
     scene.key.sceneKey === key.sceneKey &&
     scene.key.sceneWidth === key.sceneWidth &&
     scene.key.sceneHeight === key.sceneHeight &&
-    scene.key.blurRadiusPx === key.blurRadiusPx
+    scene.key.blurRadiusPx === key.blurRadiusPx &&
+    (scene.key.gamma ?? 1) === (key.gamma ?? 1)
   );
 }
 
@@ -469,6 +474,10 @@ function allocate(gl: WebGL2RenderingContext, texture: WebGLTexture, width: numb
  * the scene in device pixels; `target` ends up `planBlur`'s size in cells,
  * with `uvScale`/`uvOffset` saying where the scene sits in it. `vao` is the
  * fullscreen-quad vertex array. Does not touch `target.key`.
+ *
+ * `gamma` other than 1 averages in that power of the colour: the source is
+ * raised to it as it is first read, and the texture holds the result (the
+ * surface pass raises what it reads to the inverse).
  */
 export function prepareBlurredScene(
   gl: WebGL2RenderingContext,
@@ -480,6 +489,7 @@ export function prepareBlurredScene(
   sceneH: number,
   blurRadiusPx: number,
   pixelRatio: number,
+  gamma: number = 1,
 ): void {
   const startedAt = glassNow();
   // Upload the raw scene source.
@@ -532,6 +542,7 @@ export function prepareBlurredScene(
       uvScale: fitTransform.uvScale,
       uvOffset: fitTransform.uvOffset,
       border: null,
+      gamma,
     });
     runDownsamplePass(gl, stage, {
       sourceTexture: stage.scratchTexture,
@@ -548,6 +559,7 @@ export function prepareBlurredScene(
       uvScale: [sceneW / stage.scratchWidth, sceneH / stage.scratchHeight],
       uvOffset: [0, 0],
       border: { minX: 0.5, minY: 0.5, maxX: sceneW - 0.5, maxY: sceneH - 0.5 },
+      gamma: 1,
     });
   } else {
     // The scene's outermost device pixels, as source texel coordinates.
@@ -576,6 +588,7 @@ export function prepareBlurredScene(
             maxY: edge(1, sceneH, source.height, sceneH - 1),
           }
         : null,
+      gamma,
     });
   }
 
@@ -648,6 +661,8 @@ interface DownsamplePass {
   uvOffset: readonly [number, number];
   /** The scene's outermost pixel centres in source texels, to clamp reads to; null = no clamp. */
   border: { minX: number; minY: number; maxX: number; maxY: number } | null;
+  /** The power each fetch is raised to; 1 for none. */
+  gamma: number;
 }
 
 /** Far outside any texture: a clamp to this range does nothing. */
@@ -670,6 +685,7 @@ function runDownsamplePass(gl: WebGL2RenderingContext, stage: BlurStage, pass: D
   gl.uniform2f(uniforms.borderMax, pass.border?.maxX ?? NO_BORDER, pass.border?.maxY ?? NO_BORDER);
   gl.uniform2f(uniforms.reach, tent.reachX, tent.reachY);
   gl.uniform2f(uniforms.pairs, tent.pairsX, tent.pairsY);
+  gl.uniform1f(uniforms.gamma, pass.gamma);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
 

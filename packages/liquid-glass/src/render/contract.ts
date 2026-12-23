@@ -1,4 +1,5 @@
 import type { DisplacementMap, LensParams } from "../engine/types";
+import type { GlassSurfaceDraw } from "../surface/look";
 import type { GlassThumbLens } from "../thumb/look";
 
 /**
@@ -173,6 +174,15 @@ export interface WebglGlassDrawInput {
    * `NEUTRAL_DISPLACEMENT_MAP`.
    */
   thumb?: GlassThumbLens;
+  /**
+   * Draws a surface (a button, a menu, a dialog) as one body of glass
+   * instead (see `src/surface/`): `geometry` is its box, and `viewport`
+   * usually reaches past it for the hairline and the shadow
+   * (`surfaceBleed`). The scene is frosted by the look, not by `lens.blur`.
+   * As for a thumb, the map, the lens optics, the mask mode and `chrome`
+   * are not used; pass `NEUTRAL_DISPLACEMENT_MAP`. Ignored with `thumb`.
+   */
+  surface?: GlassSurfaceDraw;
 }
 
 /** A map that displaces nothing, for draws that do not read one. */

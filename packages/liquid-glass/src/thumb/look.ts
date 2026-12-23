@@ -164,6 +164,9 @@ const OPTICS = {
   maxSlope: DEFAULT_LENS_PARAMS.maxSlope,
 } as const;
 
+/** The library's lens as a look starts with it: off. Shared with a surface's look. */
+export const LENS_LOOK_DEFAULTS = OPTICS;
+
 const LIGHT = {
   dark: 0,
   shine: 0.165,

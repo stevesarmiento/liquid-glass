@@ -19,9 +19,10 @@ import {
   sceneUploads,
   textureAllocations,
 } from "./webgl/test-stub-gl";
+import { glassSurfaceLook, type GlassSurfaceDraw, type GlassSurfaceLook } from "../surface/look";
 import { glassThumbLook, type GlassThumbLens } from "../thumb/look";
 import { NEUTRAL_DISPLACEMENT_MAP } from "./contract";
-import { planBlur } from "./webgl/blur";
+import { computeFitTransform, planBlur } from "./webgl/blur";
 import type { WebglGlassDrawInput } from "./webgl/renderer";
 
 function makeMap(size = 4): DisplacementMap {
@@ -1107,6 +1108,63 @@ describe("pass order", () => {
     expect(canvasDraws(drawTargets)).toBe(1);
     expect(good.drawImageCalls.length).toBe(1);
     expect(bad.drawImageCalls.length).toBe(0);
+    compositor.destroy();
+  });
+
+  it("tells an instance each time glass is copied into its canvas, after the copy, and only then", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const first = createStub2dCanvas();
+    const second = createStub2dCanvas();
+    const quiet = createStub2dCanvas();
+    const copiesAtDraw: number[] = [];
+    const onFirst = vi.fn(() => copiesAtDraw.push(first.drawImageCalls.length));
+    const onSecond = vi.fn();
+    const a = compositor.register({ canvas: first.canvas, onDraw: onFirst });
+    const b = compositor.register({ canvas: second.canvas, onDraw: onSecond });
+    // One that never asks to be told, and one that is never drawn.
+    compositor.register({ canvas: quiet.canvas }).update(makeDrawInput({ sceneKey: "quiet" }));
+    const idle = vi.fn();
+    compositor.register({ canvas: createStub2dCanvas().canvas, onDraw: idle });
+
+    a.update(makeDrawInput({ sceneKey: "a" }));
+    b.update(makeDrawInput({ sceneKey: "b" }));
+    // Queued is not drawn.
+    expect(onFirst).not.toHaveBeenCalled();
+    compositor.flush();
+    expect(onFirst).toHaveBeenCalledTimes(1);
+    expect(onSecond).toHaveBeenCalledTimes(1);
+    expect(copiesAtDraw).toEqual([first.drawImageCalls.length]);
+    expect(first.drawImageCalls.length).toBeGreaterThan(0);
+
+    // Only the instance that is drawn again hears again.
+    a.update(makeDrawInput({ sceneKey: "a2" }));
+    compositor.flush();
+    expect(onFirst).toHaveBeenCalledTimes(2);
+    expect(onSecond).toHaveBeenCalledTimes(1);
+    expect(idle).not.toHaveBeenCalled();
+    compositor.destroy();
+  });
+
+  it("an instance whose glass pass fails says nothing of a draw: only its fallback hears", () => {
+    const { gl } = createStubGl();
+    const compositor = createGlassCompositor({ canvas: createStubGlCanvas(gl) })!;
+    const badScene = document.createElement("canvas");
+    const stub = gl as unknown as { texImage2D: (...args: unknown[]) => void };
+    const original = stub.texImage2D;
+    stub.texImage2D = (...args: unknown[]) => {
+      if (args[5] === badScene) throw new Error("tainted canvas");
+      original(...args);
+    };
+    const bad = createStub2dCanvas();
+    const onDraw = vi.fn();
+    const onFallback = vi.fn();
+    compositor
+      .register({ canvas: bad.canvas, onDraw, onFallback })
+      .update(makeDrawInput({ scene: badScene, sceneKey: "bad" }));
+    compositor.flush();
+    expect(onDraw).not.toHaveBeenCalled();
+    expect(onFallback).toHaveBeenCalledTimes(1);
     compositor.destroy();
   });
 
@@ -4119,6 +4177,720 @@ describe("the thumb program", () => {
       compositor.flush();
       // At most the one-texel upload, once.
       expect(dataUploads(texImages).length).toBeLessThanOrEqual(1);
+      compositor.destroy();
+    });
+  });
+});
+
+describe("the surface program", () => {
+  const kinds = (programs: Array<{ kind: string }>) => programs.map((program) => program.kind);
+  /** Runs the microtask flush an `update()` schedules. */
+  const microtask = () => Promise.resolve();
+  /** Clear glass: nothing frosted, the scene is read as it is. */
+  const surface: GlassSurfaceDraw = { look: glassSurfaceLook({ material: "clear", width: 50, height: 33 }) };
+  /** Regular glass: a frost of 10 px (a box of 17 at 1x), averaged in 1.4. */
+  const frosted: GlassSurfaceDraw = { look: glassSurfaceLook({ width: 50, height: 33 }) };
+  const thumb: GlassThumbLens = { kind: "switch", lift: 1, alpha: 1, look: glassThumbLook("switch") };
+  /** A 50 x 33 surface at (35, 23.5) in a 120 x 80 scene, drawn into the 84 x 67 box around it. */
+  const surfaceInput = (overrides: Partial<WebglGlassDrawInput> = {}) =>
+    makeDrawInput({
+      map: NEUTRAL_DISPLACEMENT_MAP,
+      lens: normalizeLensParams({ width: 50, height: 33, radius: 16.5, mapSize: 16 }),
+      geometry: { left: 35, top: 23.5, width: 50, height: 33, radius: 16.5 },
+      sceneWidth: 120,
+      sceneHeight: 80,
+      viewport: { left: 18, top: 6, width: 84, height: 67 },
+      sceneKey: "surface-scene",
+      surface,
+      ...overrides,
+    });
+
+  function setup(parallelCompile: boolean, options: Parameters<typeof createGlassCompositor>[0] = {}) {
+    vi.useFakeTimers();
+    const stub = createStubGl({ parallelCompile });
+    const glCanvas = createStubGlCanvas(stub.gl);
+    const compositor = createGlassCompositor({ canvas: glCanvas, ...options })!;
+    /** Kinds of the programs the shared canvas was drawn to with, in order. */
+    const glassDraws = () => stub.drawKinds.filter((_kind, index) => stub.drawTargets[index] === null);
+    /** The gamma each downsample pass was given, in order. */
+    const gammas = () =>
+      stub.uniformCalls.filter((call) => call.name === "u_gamma").map((call) => call.values[0]);
+    return { ...stub, glCanvas, compositor, glassDraws, gammas };
+  }
+
+  /** A compositor in a browser that builds in the background, with its own programs built and in use. */
+  function ready() {
+    const context = setup(true);
+    context.compile.complete = true;
+    // The first three on the first tick, the merged program on the next.
+    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(4);
+    expect(context.compositor.isReady()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    context.compile.complete = false;
+    context.compile.statusQueries = 0;
+    /** Lets the program being built finish and the poll notice. */
+    const finishProgram = () => {
+      context.compile.complete = true;
+      vi.advanceTimersByTime(4);
+    };
+    return { ...context, finishProgram };
+  }
+
+  describe("is not built until something asks for it", () => {
+    it("where builds run in the background: not at startup, nor when the thumb program is asked for", () => {
+      const { compositor, programs, finishProgram } = ready();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+      // The thumb program is the same file: asking for it builds that one alone.
+      compositor.prepareProgram("thumb");
+      finishProgram();
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "thumb"]);
+      compositor.destroy();
+    });
+
+    it("where building blocks: not by any number of lens or thumb draws", () => {
+      const { compositor, programs } = setup(false);
+      const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+      instance.update(makeDrawInput());
+      compositor.flush();
+      instance.update(makeDrawInput({ maskMode: "map", sceneKey: "merged" }));
+      compositor.flush();
+      instance.update(surfaceInput({ surface: undefined, thumb }));
+      compositor.flush();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "thumb"]);
+      compositor.destroy();
+    });
+
+    it("nor after a restored context, even when it had been built before", () => {
+      const { compositor, glCanvas, programs } = setup(false);
+      expect(compositor.prepareProgram("surface")).toBe(true);
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(kinds(programs).slice(4)).toEqual(["downsample", "blur", "rect"]);
+      // Asking again builds it for the new context.
+      expect(compositor.prepareProgram("surface")).toBe(true);
+      expect(kinds(programs).slice(4)).toEqual(["downsample", "blur", "rect", "surface"]);
+      compositor.destroy();
+    });
+  });
+
+  describe("prepareProgram(), where the browser cannot build in the background", () => {
+    it("builds the surface program on the spot and says it is ready", () => {
+      const { compositor, programs } = setup(false);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect"]);
+
+      expect(compositor.prepareProgram("surface")).toBe(true);
+
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "surface"]);
+      // Nothing is left running.
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+      expect(programs.every((program) => program.deleted)).toBe(true);
+    });
+
+    it("builds it once however often it is asked, and apart from the thumb program", () => {
+      const { compositor, programs, compile } = setup(false);
+      compositor.prepareProgram("surface");
+      const queries = compile.statusQueries;
+      expect(compositor.prepareProgram("surface")).toBe(true);
+      expect(compositor.prepareProgram("surface")).toBe(true);
+      expect(programs).toHaveLength(4);
+      expect(compile.statusQueries).toBe(queries);
+      // The thumb program is one more, and neither stands in for the other.
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "surface", "thumb"]);
+      expect(compositor.prepareProgram("surface")).toBe(true);
+      expect(programs).toHaveLength(5);
+      compositor.destroy();
+    });
+
+    it("a surface then draws in its first microtask, with that program and nothing more to build", async () => {
+      const { compositor, programs, glassDraws } = setup(false);
+      compositor.prepareProgram("surface");
+      const target = createStub2dCanvas();
+      expect(compositor.register({ canvas: target.canvas }).update(surfaceInput())).toBe(true);
+      await microtask();
+      expect(glassDraws()).toEqual(["surface"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(programs).toHaveLength(4);
+      compositor.destroy();
+    });
+
+    it("frosts the scene behind a surface by its look's frost, in the look's gamma, and by nothing else", async () => {
+      const { compositor, drawKinds, gammas, uniformCalls } = setup(false);
+      compositor.prepareProgram("surface");
+      // A lens that asks for a blur: not a surface's business.
+      const blurryLens = { ...surfaceInput().lens, blur: 12 };
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(surfaceInput({ lens: blurryLens }));
+      await microtask();
+      expect(drawKinds).toEqual(["downsample", "surface"]);
+      expect(gammas()).toEqual([1]);
+      expect(lastUniform(uniformCalls, "u_edge")).toEqual([0.85, 1]);
+
+      drawKinds.length = 0;
+      compositor
+        .register({ canvas: createStub2dCanvas().canvas })
+        .update(surfaceInput({ sceneKey: "frosted-scene", surface: frosted }));
+      await microtask();
+      expect(drawKinds).toEqual(["downsample", "blur", "blur", "surface"]);
+      expect(gammas()).toEqual([1, 1.4]);
+      // The blur is the one for the frost's radius, and the pass is told the power that undoes the gamma.
+      const plan = planBlur(120, 80, 17);
+      expect(lastUniform(uniformCalls, "u_weights")![0]).toEqual(plan.kernelY!.weights);
+      expect(lastUniform(uniformCalls, "u_sceneUv")).toEqual([
+        plan.innerWidth / plan.width,
+        plan.innerHeight / plan.height,
+        plan.padX / plan.width,
+        plan.padY / plan.height,
+      ]);
+      expect(lastUniform(uniformCalls, "u_edge")).toEqual([0.85, 1 / 1.4]);
+      compositor.destroy();
+    });
+
+    it("says no, without throwing, when the program does not build, and leaves the rest drawing", async () => {
+      const { compositor, compile, glassDraws } = setup(false);
+      compile.linkOk = false;
+
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      // Remembered: asked again, it is not built again.
+      expect(compositor.prepareProgram("surface")).toBe(false);
+
+      expect(compositor.isAvailable()).toBe(true);
+      expect(compositor.isReady()).toBe(true);
+      compile.linkOk = true;
+      const lens = createStub2dCanvas();
+      const knob = createStub2dCanvas();
+      const button = createStub2dCanvas();
+      const onFallback = vi.fn();
+      const onKnobFallback = vi.fn();
+      compositor.register({ canvas: lens.canvas }).update(makeDrawInput());
+      compositor
+        .register({ canvas: knob.canvas, onFallback: onKnobFallback })
+        .update(surfaceInput({ surface: undefined, thumb, sceneKey: "knob" }));
+      compositor.register({ canvas: button.canvas, onFallback }).update(surfaceInput());
+      await microtask();
+      // The lens and the thumb are drawn: the thumb program is not the one that failed.
+      expect([...glassDraws()].sort()).toEqual(["rect", "thumb"]);
+      expect(lens.drawImageCalls).toHaveLength(1);
+      expect(knob.drawImageCalls).toHaveLength(1);
+      expect(onKnobFallback).not.toHaveBeenCalled();
+      // The surface is sent to its fallback: the CPU draws it.
+      expect(button.drawImageCalls).toHaveLength(0);
+      expect(onFallback).toHaveBeenCalledTimes(1);
+      compositor.destroy();
+    });
+  });
+
+  describe("prepareProgram(), where the browser builds in the background", () => {
+    it("starts the build and returns at once, without waiting for the compiler", () => {
+      const { compositor, programs, compile } = ready();
+
+      expect(compositor.prepareProgram("surface")).toBe(false);
+
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "surface"]);
+      expect(compile.statusQueries).toBe(0);
+      // One watch on the build.
+      expect(vi.getTimerCount()).toBe(1);
+      compositor.destroy();
+    });
+
+    it("starts one build and one watch however often it is asked while it builds", () => {
+      const { compositor, programs, compile } = ready();
+      for (let i = 0; i < 6; i += 1) expect(compositor.prepareProgram("surface")).toBe(false);
+      vi.advanceTimersByTime(200);
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      expect(programs).toHaveLength(5);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(compile.statusQueries).toBe(0);
+      compositor.destroy();
+    });
+
+    it("says yes once the browser reports the program done, and the watch is over", () => {
+      const { compositor, programs, compile, finishProgram } = ready();
+      compositor.prepareProgram("surface");
+
+      finishProgram();
+
+      expect(vi.getTimerCount()).toBe(0);
+      // Taken into use when it was done: one status read, and none for asking.
+      expect(compile.statusQueries).toBe(1);
+      expect(compositor.prepareProgram("surface")).toBe(true);
+      expect(compile.statusQueries).toBe(1);
+      expect(programs).toHaveLength(5);
+      compositor.destroy();
+    });
+
+    it("builds alongside the thumb program when both are asked for: one watch, both taken into use", () => {
+      const { compositor, programs, compile, finishProgram } = ready();
+      expect(compositor.prepareProgram("thumb")).toBe(false);
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "thumb", "surface"]);
+      expect(vi.getTimerCount()).toBe(1);
+
+      finishProgram();
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(compositor.prepareProgram("thumb")).toBe(true);
+      expect(compositor.prepareProgram("surface")).toBe(true);
+      expect(compile.statusQueries).toBe(2);
+      expect(programs).toHaveLength(6);
+      compositor.destroy();
+    });
+
+    it("asked while the compositor itself is still building, has the program built alongside the rest", () => {
+      const { compositor, programs, compile } = setup(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged"]);
+
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      // In the call itself, and once.
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "surface"]);
+      expect(compile.statusQueries).toBe(0);
+      expect(compositor.isReady()).toBe(false);
+
+      // It does not hold readiness up, and is in use by the time the others are.
+      compile.complete = true;
+      vi.advanceTimersByTime(0);
+      expect(compositor.isReady()).toBe(true);
+      vi.advanceTimersByTime(4);
+      expect(compositor.prepareProgram("surface")).toBe(true);
+      expect(programs).toHaveLength(5);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("a surface queued while the compositor is still building has its program started in the update itself", () => {
+      const { compositor, programs } = setup(true);
+      const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+      expect(instance.update(surfaceInput())).toBe(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "surface"]);
+      // A draw that carries a thumb as well is a thumb's: that program, not another surface one.
+      expect(instance.update(surfaceInput({ thumb }))).toBe(true);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "surface", "thumb"]);
+      compositor.destroy();
+    });
+
+    it("a surface that arrives before its program is accepted, waits, and is drawn when the program is done", async () => {
+      const { compositor, compile, glassDraws, finishProgram, uniformCalls } = ready();
+      compositor.prepareProgram("surface");
+      const target = createStub2dCanvas();
+      const onFallback = vi.fn();
+      const instance = compositor.register({ canvas: target.canvas, onFallback });
+
+      expect(instance.update(surfaceInput())).toBe(true);
+      await microtask();
+      expect(target.drawImageCalls).toHaveLength(0);
+      expect(compile.statusQueries).toBe(0);
+
+      // The last state given is the one drawn.
+      instance.update(surfaceInput({ surface: { ...surface, alpha: 0.5 }, sceneWidth: 130 }));
+      await microtask();
+      finishProgram();
+
+      expect(glassDraws()).toEqual(["surface"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(lastUniform(uniformCalls, "u_state")).toEqual([0, 0.5, 0, 0]);
+      expect(lastUniform(uniformCalls, "u_sceneSize")).toEqual([130, 80]);
+      expect(onFallback).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("a surface with no one having asked first starts the build itself, and lens draws go on meanwhile", async () => {
+      const { compositor, programs, glassDraws, finishProgram } = ready();
+      const lens = createStub2dCanvas();
+      const button = createStub2dCanvas();
+      const lensInstance = compositor.register({ canvas: lens.canvas });
+      compositor.register({ canvas: button.canvas }).update(surfaceInput());
+      lensInstance.update(makeDrawInput());
+      await microtask();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "merged", "surface"]);
+      expect(glassDraws()).toEqual(["rect"]);
+      expect(button.drawImageCalls).toHaveLength(0);
+
+      lensInstance.update(makeDrawInput({ sceneKey: "next" }));
+      await microtask();
+      expect(lens.drawImageCalls).toHaveLength(2);
+
+      finishProgram();
+      expect(glassDraws()).toEqual(["rect", "rect", "surface"]);
+      expect(button.drawImageCalls).toHaveLength(1);
+      compositor.destroy();
+    });
+
+    it("once prepared, a surface draws in its first microtask with no build and no read", async () => {
+      const { compositor, programs, compile, glassDraws, finishProgram } = ready();
+      compositor.prepareProgram("surface");
+      finishProgram();
+      compile.complete = false;
+      compile.statusQueries = 0;
+
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(surfaceInput({ surface: frosted }));
+      await microtask();
+
+      expect(glassDraws()).toEqual(["surface"]);
+      expect(target.drawImageCalls).toHaveLength(1);
+      expect(compile.statusQueries).toBe(0);
+      expect(programs).toHaveLength(5);
+      expect(vi.getTimerCount()).toBe(0);
+      compositor.destroy();
+    });
+
+    it("says no for a program that turned out not to build, and sends surfaces to their fallback", async () => {
+      const { compositor, compile, finishProgram } = ready();
+      compositor.prepareProgram("surface");
+      compile.linkOk = false;
+      finishProgram();
+
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(compositor.isAvailable()).toBe(true);
+
+      const button = createStub2dCanvas();
+      const onFallback = vi.fn();
+      compositor.register({ canvas: button.canvas, onFallback }).update(surfaceInput());
+      await microtask();
+      expect(onFallback).toHaveBeenCalledTimes(1);
+      expect(button.drawImageCalls).toHaveLength(0);
+      compositor.destroy();
+    });
+
+    it("destroying the compositor while the program builds stops the watch and releases it", () => {
+      const { compositor, programs, compile } = ready();
+      compositor.prepareProgram("surface");
+      compositor.destroy();
+      expect(vi.getTimerCount()).toBe(0);
+      expect(programs.every((program) => program.deleted)).toBe(true);
+      compile.complete = true;
+      vi.advanceTimersByTime(1000);
+      expect(compile.statusQueries).toBe(0);
+    });
+  });
+
+  describe("prepareProgram() on a compositor that cannot draw", () => {
+    it("says no after destroy, and builds nothing", () => {
+      const { compositor, programs } = setup(false);
+      compositor.destroy();
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      expect(programs).toHaveLength(3);
+    });
+
+    it("says no while the context is lost, and builds nothing", () => {
+      const { compositor, glCanvas, programs } = setup(false);
+      glCanvas.dispatchEvent(new Event("webglcontextlost"));
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      expect(programs).toHaveLength(3);
+      compositor.destroy();
+    });
+
+    it("says no when the context reads as lost before the browser has said so", () => {
+      const { compositor, programs, setContextLost } = setup(false);
+      setContextLost(true);
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      expect(programs).toHaveLength(3);
+      compositor.destroy();
+    });
+
+    it("says no once the compositor's own programs failed to build", () => {
+      const { compositor, compile, programs } = setup(true);
+      compile.linkOk = false;
+      compile.complete = true;
+      vi.advanceTimersByTime(4);
+      expect(compositor.isAvailable()).toBe(false);
+      const built = programs.length;
+      expect(compositor.prepareProgram("surface")).toBe(false);
+      expect(programs).toHaveLength(built);
+      compositor.destroy();
+    });
+  });
+
+  describe("a surface draw", () => {
+    it("is built for in the flush that first needs it where building blocks, and drawn with the surface program", () => {
+      const { compositor, programs, glassDraws } = setup(false);
+      const lens = createStub2dCanvas();
+      const button = createStub2dCanvas();
+      compositor.register({ canvas: lens.canvas }).update(makeDrawInput());
+      compositor.register({ canvas: button.canvas }).update(surfaceInput());
+      compositor.flush();
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "surface"]);
+      // One draw each, in the order the shared canvas was packed (largest first).
+      expect(glassDraws()).toEqual(["surface", "rect"]);
+      expect(lens.drawImageCalls).toHaveLength(1);
+      expect(button.drawImageCalls).toHaveLength(1);
+      compositor.destroy();
+    });
+
+    it("is a surface draw whatever mask mode comes with it", () => {
+      const { compositor, programs, glassDraws } = setup(false);
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(surfaceInput({ maskMode: "map" }));
+      compositor.flush();
+      expect(glassDraws()).toEqual(["surface"]);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "surface"]);
+      compositor.destroy();
+    });
+
+    it("is a thumb draw when it carries a thumb as well: no surface program, and no frost", () => {
+      const { compositor, programs, glassDraws, drawKinds, gammas } = setup(false);
+      compositor
+        .register({ canvas: createStub2dCanvas().canvas })
+        .update(surfaceInput({ thumb, surface: frosted }));
+      compositor.flush();
+      expect(glassDraws()).toEqual(["thumb"]);
+      expect(kinds(programs)).toEqual(["downsample", "blur", "rect", "thumb"]);
+      expect(drawKinds).toEqual(["downsample", "thumb"]);
+      expect(gammas()).toEqual([1]);
+      compositor.destroy();
+    });
+
+    it("comes out at the size of its viewport in device pixels", () => {
+      const { compositor } = setup(false);
+      const target = createStub2dCanvas();
+      compositor.register({ canvas: target.canvas }).update(surfaceInput({ pixelRatio: 2 }));
+      compositor.flush();
+      expect(target.canvas.width).toBe(168);
+      expect(target.canvas.height).toBe(134);
+      expect(destRect(target.drawImageCalls[0])).toEqual([0, 0, 168, 134]);
+      compositor.destroy();
+    });
+
+    it("reads the scene sharp when its look has no frost: no blur pass, whatever blur its lens carries", () => {
+      const { compositor, drawKinds, uniformCalls } = setup(false);
+      const base = surfaceInput();
+      const blurry = { ...base.lens, blur: 12 };
+      const button = compositor.register({ canvas: createStub2dCanvas().canvas });
+
+      button.update({ ...base, lens: blurry });
+      compositor.flush();
+      expect(drawKinds).not.toContain("blur");
+      expect(lastUniform(uniformCalls, "u_sceneUv")).toEqual([1, 1, 0, 0]);
+
+      // The same draw as a lens is blurred.
+      compositor
+        .register({ canvas: createStub2dCanvas().canvas })
+        .update({ ...base, lens: blurry, surface: undefined });
+      compositor.flush();
+      expect(drawKinds).toContain("blur");
+      compositor.destroy();
+    });
+
+    it.each([1, 2, 3])(
+      "frosts its scene by the look's frost in scene pixels, in its gamma, at %sx",
+      (pixelRatio) => {
+        const { compositor, drawKinds, gammas, uniformCalls } = setup(false);
+        compositor
+          .register({ canvas: createStub2dCanvas().canvas })
+          .update(surfaceInput({ surface: frosted, pixelRatio }));
+        compositor.flush();
+        expect(drawKinds).toEqual(["downsample", "blur", "blur", "surface"]);
+        expect(gammas()).toEqual([1.4]);
+        const plan = planBlur(120 * pixelRatio, 80 * pixelRatio, [17, 34, 51][pixelRatio - 1]);
+        expect(lastUniform(uniformCalls, "u_taps")).toEqual([plan.kernelY!.taps]);
+        expect(lastUniform(uniformCalls, "u_weights")![0]).toEqual(plan.kernelY!.weights);
+        expect(lastUniform(uniformCalls, "u_cells")).toEqual([plan.innerWidth, plan.innerHeight]);
+        expect(lastUniform(uniformCalls, "u_edge")).toEqual([0.85, 1 / 1.4]);
+        compositor.destroy();
+      },
+    );
+
+    it.each([1, 2, 3])(
+      "fits a covering scene with the bleed of the lens's blur in scene pixels, at %sx",
+      (pixelRatio) => {
+        const { compositor, uniformCalls } = setup(false);
+        const lens = normalizeLensParams({ width: 50, height: 33, radius: 16.5, mapSize: 16, blur: 6 });
+        const input = surfaceInput({ lens, fit: "cover", surface: frosted, pixelRatio });
+        const source = input.scene as HTMLCanvasElement;
+        const fit = computeFitTransform(
+          "cover",
+          { width: source.width, height: source.height },
+          120 * pixelRatio,
+          80 * pixelRatio,
+          6 * pixelRatio,
+        );
+        // The scene's own shape is not the 120 x 80 it is fitted into: something is cut.
+        expect(Math.min(...fit.uvScale)).toBeLessThan(1);
+        compositor.register({ canvas: createStub2dCanvas().canvas }).update(input);
+        compositor.flush();
+        expect(lastUniform(uniformCalls, "u_uvScale")).toEqual(fit.uvScale);
+        expect(lastUniform(uniformCalls, "u_uvOffset")).toEqual(fit.uvOffset);
+        compositor.destroy();
+      },
+    );
+
+    it("keeps its scene while the surface is pressed and moves over it: one upload for any number of frames", () => {
+      const { compositor, texImages, drawKinds } = setup(false);
+      const target = createStub2dCanvas();
+      const button = compositor.register({ canvas: target.canvas });
+      for (let frame = 0; frame <= 6; frame += 1) {
+        button.update(
+          surfaceInput({
+            surface: { ...frosted, light: frame / 6, alpha: 1 - frame / 12 },
+            geometry: { left: 35 + frame * 3, top: 23.5, width: 50 + frame, height: 33, radius: 16.5 },
+            viewport: { left: 18 + frame * 3, top: 6, width: 84 + frame, height: 67 },
+          }),
+        );
+        compositor.flush();
+      }
+      expect(target.drawImageCalls).toHaveLength(7);
+      expect(sceneUploads(texImages)).toHaveLength(1);
+      expect(drawKinds.filter((kind) => kind === "blur")).toHaveLength(2);
+
+      button.update(surfaceInput({ surface: frosted, sceneKey: "changed" }));
+      compositor.flush();
+      expect(sceneUploads(texImages)).toHaveLength(2);
+      compositor.destroy();
+    });
+
+    it("frosts its scene again when the frost or its gamma changes, and not for anything else of the look", () => {
+      const { compositor, texImages, gammas } = setup(false);
+      const button = compositor.register({ canvas: createStub2dCanvas().canvas });
+      const draw = (look: Partial<GlassSurfaceLook>) => {
+        button.update(surfaceInput({ surface: { look: { ...frosted.look, ...look } } }));
+        compositor.flush();
+      };
+      draw({});
+      draw({ lift: 0.9, shine: 0.6, shadowBlur: 30, tintColor: 0.5, dim: 0.2 });
+      // A frost that comes to the same radius.
+      draw({ frost: 10.1 });
+      expect(sceneUploads(texImages)).toHaveLength(1);
+
+      draw({ frost: 14 });
+      expect(sceneUploads(texImages)).toHaveLength(2);
+      draw({ frost: 14, frostGamma: 0.8 });
+      expect(sceneUploads(texImages)).toHaveLength(3);
+      draw({ frost: 14, frostGamma: 0.8, lift: 0.1 });
+      expect(sceneUploads(texImages)).toHaveLength(3);
+      draw({ frost: 14, frostGamma: 0.8, blur: 6 });
+      expect(sceneUploads(texImages)).toHaveLength(4);
+      // No frost at all: the scene as it is, in plain colour.
+      draw({ frost: 0, frostGamma: 0.8 });
+      draw({ frost: 0, frostGamma: 1.4 });
+      expect(sceneUploads(texImages)).toHaveLength(5);
+      expect(gammas()).toEqual([1.4, 1.4, 0.8, 0.8, 1]);
+      compositor.destroy();
+    });
+
+    it("does not take a lens's scene of the same key and radius for its own: that one is plain colour", () => {
+      const { compositor, texImages, gammas } = setup(false);
+      const instance = compositor.register({ canvas: createStub2dCanvas().canvas });
+      const base = surfaceInput({ surface: frosted });
+      // A lens blurred by the same 17 scene pixels.
+      const lens = { ...base, surface: undefined, lens: { ...base.lens, blur: 17 } };
+      instance.update(lens);
+      compositor.flush();
+      instance.update(base);
+      compositor.flush();
+      expect(sceneUploads(texImages)).toHaveLength(2);
+      instance.update(lens);
+      compositor.flush();
+      expect(sceneUploads(texImages)).toHaveLength(3);
+      expect(gammas()).toEqual([1, 1.4, 1]);
+      compositor.destroy();
+    });
+
+    it("undoes each surface's own scene's gamma when several are drawn in one flush", () => {
+      const { compositor, uniformCalls, gammas } = setup(false);
+      const dark: GlassSurfaceDraw = {
+        look: glassSurfaceLook({ appearance: "dark", width: 50, height: 33 }),
+      };
+      const draws = [
+        surfaceInput({ surface: frosted, sceneKey: "light" }),
+        surfaceInput({ surface: dark, sceneKey: "dark" }),
+        surfaceInput({ surface, sceneKey: "clear" }),
+      ];
+      for (const input of draws) compositor.register({ canvas: createStub2dCanvas().canvas }).update(input);
+      compositor.flush();
+
+      // Every scene first, each in its own gamma...
+      expect(gammas()).toEqual([1.4, 0.8, 1]);
+      // ...then every glass pass, each told its own scene's.
+      const edges = uniformCalls
+        .filter((call) => call.program?.kind === "surface" && call.name === "u_edge")
+        .map((call) => call.values);
+      expect(edges).toEqual([
+        [0.85, 1 / 1.4],
+        [0.85, 1 / 0.8],
+        [0.85, 1],
+      ]);
+      compositor.destroy();
+    });
+
+    it("sends the surface's state to its program, and none of the map's uniforms", () => {
+      const { compositor, uniformCalls } = setup(false);
+      compositor
+        .register({ canvas: createStub2dCanvas().canvas })
+        .update(surfaceInput({ surface: { ...surface, light: 0.5, alpha: 0.75 } }));
+      compositor.flush();
+
+      const sent = uniformCalls.filter((call) => call.program?.kind === "surface");
+      // Half of the 0.3 a full press is worth on light glass.
+      expect(lastUniform(sent, "u_state")).toEqual([0.15, 0.75, 0, 0]);
+      expect(lastUniform(sent, "u_box")).toEqual([60, 40, 25, 16.5]);
+      expect(lastUniform(sent, "u_viewportOrigin")).toEqual([18, 6]);
+      expect(lastUniform(sent, "u_tone")).toEqual([0, 1, 0, 1]);
+      expect(lastUniform(sent, "u_cast")).toEqual([0, 7, 2.2, 0]);
+      const names = new Set(sent.map((call) => call.name));
+      for (const name of ["u_map", "u_lensOrigin", "u_lensSize", "u_ratio", "u_chromaScale", "u_radius"]) {
+        expect(names.has(name), name).toBe(false);
+      }
+      for (const name of ["u_pinch", "u_rim", "u_face"]) expect(names.has(name), name).toBe(false);
+      compositor.destroy();
+    });
+
+    it("draws where the shared canvas was packed, and tells the shader that rectangle", () => {
+      const { compositor, uniformCalls, viewports } = setup(false);
+      const small = createStub2dCanvas();
+      const large = createStub2dCanvas();
+      compositor.register({ canvas: small.canvas }).update(surfaceInput());
+      compositor
+        .register({ canvas: large.canvas })
+        .update(surfaceInput({ sceneKey: "large", viewport: { left: 10, top: 2, width: 100, height: 75 } }));
+      compositor.flush();
+      const rects = uniformCalls
+        .filter((call) => call.program?.kind === "surface" && call.name === "u_outputRect")
+        .map((call) => call.values as number[]);
+      expect(rects.map((rect) => rect.slice(2))).toEqual([
+        [100, 75],
+        [84, 67],
+      ]);
+      // Two rectangles of the shared canvas that do not overlap, each the viewport of its pass.
+      expect(rectsOverlap(rects[0], rects[1])).toBe(false);
+      expect(viewports.slice(-2)).toEqual(rects);
+      expect(sourceRect(large.drawImageCalls[0]).slice(2)).toEqual([100, 75]);
+      expect(sourceRect(small.drawImageCalls[0]).slice(2)).toEqual([84, 67]);
+      compositor.destroy();
+    });
+
+    it("shares the one neutral map among every surface and thumb on the page", () => {
+      const { compositor, texImages } = setup(false);
+      for (let i = 0; i < 4; i += 1) {
+        compositor
+          .register({ canvas: createStub2dCanvas().canvas })
+          .update(surfaceInput({ sceneKey: `k${i}`, surface: i % 2 ? frosted : surface }));
+      }
+      compositor
+        .register({ canvas: createStub2dCanvas().canvas })
+        .update(surfaceInput({ sceneKey: "knob", surface: undefined, thumb }));
+      compositor.flush();
+      // At most the one-texel upload, once.
+      expect(dataUploads(texImages).length).toBeLessThanOrEqual(1);
+      compositor.destroy();
+    });
+
+    it("counts its draws and its scenes like any other", () => {
+      const { compositor } = setup(false);
+      const button = compositor.register({ canvas: createStub2dCanvas().canvas });
+      button.update(surfaceInput({ surface: frosted }));
+      compositor.flush();
+      button.update(surfaceInput({ surface: { ...frosted, light: 1 } }));
+      compositor.flush();
+      const snapshot = getGlassPerfSnapshot();
+      expect(snapshot.draws.webgl).toBe(2);
+      expect(snapshot.blur).toEqual({ cacheHits: 1, cacheMisses: 1 });
+      expect(snapshot.stages.glass.count).toBe(2);
+      expect(snapshot.stages.blur.count).toBe(1);
+      expect(snapshot.compositor).toEqual({ flushes: 2, instances: 2 });
       compositor.destroy();
     });
   });

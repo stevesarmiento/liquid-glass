@@ -56,21 +56,33 @@ import { shaderSource } from "../shaders/source";
  * a switch or a slider. It reads no displacement map: the bend, the
  * lighting, the hairline and the shadow all come from the signed distance
  * of one rounded shape (see `src/thumb/`).
+ *
+ * A fourth, **surface**, is the same file compiled with `SURFACE`: a
+ * button, a menu or a dialog as one body of glass over a frosted scene
+ * (see `src/surface/`).
  */
 
 /** Which glass program a draw uses: one per mask mode, and one for thumbs. */
-export type GlassProgramKind = "rect" | "merged" | "thumb";
+export type GlassProgramKind = "rect" | "merged" | "thumb" | "surface";
 
-export const GLASS_PROGRAM_KINDS: readonly GlassProgramKind[] = ["rect", "merged", "thumb"];
+export const GLASS_PROGRAM_KINDS: readonly GlassProgramKind[] = ["rect", "merged", "thumb", "surface"];
 
 /** The program a draw with this mask mode uses (`"map"` is the merged multi-lens mask). */
 export function glassProgramKind(maskMode: "rect" | "map" | undefined): GlassProgramKind {
   return maskMode === "map" ? "merged" : "rect";
 }
 
-/** The program a draw uses: the thumb program when it carries a thumb, else by its mask mode. */
-export function drawProgramKind(input: { maskMode?: "rect" | "map"; thumb?: unknown }): GlassProgramKind {
-  return input.thumb ? "thumb" : glassProgramKind(input.maskMode);
+/**
+ * The program a draw uses: the thumb program when it carries a thumb, the
+ * surface program when it carries a surface, else by its mask mode.
+ */
+export function drawProgramKind(input: {
+  maskMode?: "rect" | "map";
+  thumb?: unknown;
+  surface?: unknown;
+}): GlassProgramKind {
+  if (input.thumb) return "thumb";
+  return input.surface ? "surface" : glassProgramKind(input.maskMode);
 }
 
 /** The one vertex shader every program shares: a quad over the whole viewport. */
@@ -79,7 +91,8 @@ export const GLASS_VERTEX_SHADER_SOURCE = shaderSource(quadVertex);
 const GLASS_FRAGMENT_SHADER_SOURCES: Record<GlassProgramKind, string> = {
   rect: shaderSource(glassFragment, { MERGED: false }),
   merged: shaderSource(glassFragment, { MERGED: true }),
-  thumb: shaderSource(thumbFragment),
+  thumb: shaderSource(thumbFragment, { SURFACE: false }),
+  surface: shaderSource(thumbFragment, { SURFACE: true }),
 };
 
 /** The glass fragment shader as the program of this kind compiles it. */

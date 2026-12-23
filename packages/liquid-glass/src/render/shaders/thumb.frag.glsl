@@ -21,6 +21,14 @@
 // Output is premultiplied. Inside the lens it is opaque; outside, the
 // shadow and the hairline are black with the alpha that darkens whatever is
 // behind by the right amount, so the canvas can sit over the live page.
+//
+// Compiled twice. With SURFACE 0 it is the thumb pass above. With SURFACE 1
+// it is the surface pass: a button, a menu or a dialog as one body of glass
+// (the same shader's groundAt and bodyColor for a lone body), over a
+// frosted scene, with the same lens and tint laid over it. Its twin is
+// src/surface/shade.ts. The two share the shape, the lighting, the hairline
+// and the library's lens; uniforms marked "surface:" mean something else
+// there.
 precision highp float;
 precision highp int;
 
@@ -39,20 +47,33 @@ uniform vec4 u_box;
 // output pixel.
 uniform vec3 u_corner;
 // lift, alpha, 1 for a switch (0 for a slider), 1 for dark glass
+// surface: how far towards white a press's light takes the face, alpha, dim
 uniform vec4 u_state;
+#if SURFACE
+// The face's tone: lift, gain, curve, saturation
+uniform vec4 u_tone;
+// A colour laid over the face, and how much of it
+uniform vec4 u_colour;
+// The shadow: offset x and y, sigma, spread (its strength is u_shadow.x)
+uniform vec4 u_cast;
+#else
 // Switch: outward pinch on x and y, contraction of the long axis, ease-in depth
 uniform vec4 u_pinch;
 // Slider: rim band, rim bend, dispersion. Then the switch's rim reflection.
 uniform vec4 u_rim;
 // veil, vivid, shoulder shade, end shade
 uniform vec4 u_face;
+#endif
 // specular rims, sheen, hairline on the flanks, hairline kept at top and bottom
 uniform vec4 u_lighting;
 // strength, offset, sigma, ring width (the last three for a lens 84 px tall)
+// surface: strength
 uniform vec4 u_shadow;
 // hairline width, shade of the outermost pixel
+// surface: hairline width, the power that undoes the gamma the frost was averaged in
 uniform vec2 u_edge;
 // The rim's bend at rest: depth (px), pull, falloff, colour split
+// surface: the rim's bend
 uniform vec4 u_rest;
 // 1 when the library's lens is on; the colour separation along the bend
 uniform vec2 u_opticsMode;
@@ -240,7 +261,13 @@ float rimCoverage(float d, float width) {
 // The scene behind the glass at a CSS position (blurred, when the look asks for a blur).
 vec3 sharpAt(vec2 cssPos) {
   vec2 uv = clamp(cssPos / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw;
+#if SURFACE
+  // The frost is averaged in a gamma (see blur.ts): undo it. 1 when there is none.
+  vec3 frost = textureLod(u_scene, uv, 0.0).rgb;
+  return u_edge.y == 1.0 ? frost : pow(frost, vec3(u_edge.y));
+#else
   return textureLod(u_scene, uv, 0.0).rgb;
+#endif
 }
 
 // The lighting on the face: a faint shade inside the lit edge and along the flanks, a sheen
@@ -365,6 +392,107 @@ float tintGlowAt(vec2 rel) {
   return clamp(lobe + 0.62 * hot, 0.0, 1.0);
 }
 
+#if SURFACE
+// The face's tone: a milky lift of the darks and a gain on luma, then saturation around the
+// toned luma. Clear glass (no lift) is the identity.
+vec3 face(vec3 seen) {
+  vec3 toned = seen;
+  if (u_tone.x != 0.0) {
+    float l = dot(seen, LUMA);
+    float tl = u_tone.x + l * (u_tone.y - u_tone.z * l);
+    // Recover subtle colours lost to frost, easing off on vivid pixels before channels clip.
+    float vivid = max(seen.r, max(seen.g, seen.b)) - min(seen.r, min(seen.g, seen.b));
+    float saturation = u_tone.w * (1.0 - 0.38 * smoothstep(0.12, 0.72, vivid));
+    toned = clamp(vec3(tl) + (seen - vec3(l)) * saturation, 0.0, 1.0);
+  }
+  return toned;
+}
+
+vec4 composeSurface(vec2 p) {
+  vec2 n = vec2(0.0, -1.0);
+  float d = 1e6;
+  float r = 0.0;
+  float alpha = clamp(u_state.y, 0.0, 1.0);
+  float cover = 0.0;
+  float hair = 0.0;
+  bool tinted = u_tintMode.x > 0.5;
+
+  // A lone body's distance is never less than how far the point is outside its box: beyond
+  // the hairline only the shadow remains.
+  vec2 outBox = abs(p - u_box.xy) - u_box.zw;
+  if (max(outBox.x, outBox.y) <= u_edge.x + 2.0 * u_corner.z + 0.0625) {
+    d = shapeDistance(p, n, r);
+    cover = coverage(d) * alpha;
+    hair = hairline(p, n, d) * alpha;
+  }
+
+  // The shadow fills the remaining area outside both the face and the hairline.
+  float thrown = 0.0;
+  float strength = tinted ? u_shadow.x * u_tintShadow.a : u_shadow.x;
+  if (strength > 0.0 && cover < 1.0) {
+    float castDistance = shapeDistanceOnly(p - u_cast.xy) - u_cast.w;
+    float shade = u_cast.z > 0.0 ? 1.0 - gaussianEdge(castDistance / u_cast.z) : coverage(castDistance);
+    thrown = clamp((1.0 - cover - hair) * strength * shade * alpha, 0.0, 1.0);
+  }
+
+  // Around the glass: black, or the tint's shadow colour beside a black hairline.
+  vec4 result = vec4(tinted ? u_tintShadow.rgb * thrown : vec3(0.0), cover + hair + thrown);
+  if (cover > 0.0) {
+    // The body. The rim bends what is behind it inward, red and blue apart.
+    float within = max(-d, 0.0);
+    float radius = max(min(r, min(u_box.z, u_box.w)), 1.0);
+    float pull = rimPull(within, radius);
+    float spread = u_rest.w * pull / max(radius * u_rest.y, 1e-3);
+    vec2 shift = -n * pull;
+    float light = 0.0;
+    if (u_opticsMode.x > 0.5) {
+      // The library's own lens, over the surface's bend.
+      vec3 ours = opticsAt(p - u_box.xy, r);
+      shift += ours.xy;
+      light = ours.z;
+    }
+    vec3 seen;
+    if (spread <= 1e-3 && u_opticsMode.y <= 0.0) {
+      seen = sharpAt(p + shift);
+    } else {
+      // Red is looked up short of the bend and blue past it; the library's colour separation
+      // then takes red and green further along the whole bend.
+      seen = vec3(
+        sharpAt(p + shift * (1.0 - spread + 0.2 * u_opticsMode.y)).r,
+        sharpAt(p + shift * (1.0 + 0.1 * u_opticsMode.y)).g,
+        sharpAt(p + shift * (1.0 + spread)).b
+      );
+    }
+    seen = face(seen * (1.0 - u_state.z));
+    if (u_colour.a > 0.0) {
+      // Coloured glass keeps some of the light and dark of what is behind it.
+      float share = 0.75 + 0.5 * dot(seen, LUMA);
+      seen = mix(seen, clamp(u_colour.rgb * share, 0.0, 1.0), u_colour.a);
+    }
+    if (tinted) {
+      // A glass tint over the face: saturation, the fill, the highlight over the fill.
+      seen = clamp(mix(vec3(dot(seen, LUMA)), seen, u_tintMode.y), 0.0, 1.0);
+      seen = mix(seen, u_tintFill.rgb, u_tintFill.a);
+      if (u_tintGlow.a > 0.0) {
+        seen = mix(seen, u_tintGlow.rgb, tintGlowAt(p - u_box.xy) * u_tintGlow.a);
+      }
+    }
+    // The library's lens's light, then the light a press gathers: both towards white.
+    float lit = light + (1.0 - light) * u_state.x;
+    if (lit > 0.0) {
+      seen += (1.0 - seen) * lit;
+    }
+    seen = finish(seen, n, d);
+    if (tinted && u_tintBorder.a > 0.0) {
+      // The tint's border: a band 1 px wide just inside the edge, over the lighting.
+      float band = min(rimCoverage(-d, 1.0) / max(coverage(d), 1e-4), 1.0);
+      seen = mix(seen, u_tintBorder.rgb, band * u_tintBorder.a);
+    }
+    result.rgb += seen * cover;
+  }
+  return result;
+}
+#else
 // On a thumb the whole face catches light. Keep saturated fills vivid through
 // the glass, with a soft band of shade under the lit shoulder and at the ends.
 vec3 thumbFace(vec3 seen, vec2 n, float depth, bool toggle) {
@@ -525,10 +653,16 @@ vec4 composeThumb(vec2 p) {
   return result;
 }
 
+#endif
+
 void main() {
   // Position inside the output rectangle, from the exact pixel centre (see
   // glass.frag.glsl): a draw comes out the same wherever its rectangle sits.
   vec2 uv = (gl_FragCoord.xy - u_outputRect.xy) / u_outputRect.zw;
   vec2 cssPos = u_viewportOrigin + vec2(uv.x, 1.0 - uv.y) * u_viewportSize;
+#if SURFACE
+  o_color = composeSurface(cssPos);
+#else
   o_color = composeThumb(cssPos);
+#endif
 }

@@ -121,6 +121,8 @@ export function thumbShapeDistance(
   px: number,
   py: number,
   field?: ThumbField,
+  /** How deep the rim's bend runs, px: the normal leans over about a third of it. */
+  bezel: number = THUMB_REST_RIM.bezel,
 ): number {
   const relX = px - shape.cx;
   const relY = py - shape.cy;
@@ -170,7 +172,7 @@ export function thumbShapeDistance(
     } else {
       // Along the straight edges, lean towards every edge that is nearly as close, so the bend
       // turns smoothly around tight corners instead of folding along the diagonal.
-      const lean = Math.max(THUMB_REST_RIM.bezel * 0.35, 1);
+      const lean = Math.max(bezel * 0.35, 1);
       const most2 = Math.max(qx, qy);
       const wx = Math.exp((qx - most2) / lean) * sideX;
       const wy = Math.exp((qy - most2) / lean) * sideY;
@@ -189,7 +191,7 @@ export function thumbShapeDistance(
 }
 
 /** A soft pixel footprint: 1 inside, 0 outside, a ramp across the edge. */
-function coverage(d: number, pixel: number): number {
+export function coverage(d: number, pixel: number): number {
   return 1 - smoothstep(-0.8 * pixel, 0.8 * pixel, d);
 }
 
@@ -198,7 +200,7 @@ function coverage(d: number, pixel: number): number {
  * the average of three nested strokes, less the silhouette, so the stroke
  * never overlaps the opposite side.
  */
-function rimCoverage(d: number, width: number, pixel: number): number {
+export function rimCoverage(d: number, width: number, pixel: number): number {
   let stroke = 0;
   if (d > -0.8 * pixel && d < width + 0.8 * pixel) {
     const inner = coverage(d - width * 0.173, pixel);

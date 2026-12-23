@@ -465,6 +465,47 @@ describe("blur shader sources", () => {
       expect([...looked[key]].sort()).toEqual([...declared].sort());
     }
   });
+
+  it("the downsample takes a gamma, which the blur passes know nothing of", () => {
+    expect(DOWNSAMPLE_FRAGMENT_SHADER_SOURCE).toContain("\nuniform float u_gamma;\n");
+    expect(BLUR_FRAGMENT_SHADER_SOURCE).not.toContain("u_gamma");
+    expect(BLUR_FRAGMENT_SHADER_SOURCE).not.toMatch(/\bpow\(/);
+    // And the stage looks it up in the downsample program only.
+    const stub = createStubGl();
+    const asked: Array<[string, string]> = [];
+    (
+      stub.gl as unknown as { getUniformLocation: (program: { id: string }, name: string) => unknown }
+    ).getUniformLocation = (program, name) => {
+      asked.push([program.id, name]);
+      return { name };
+    };
+    createBlurStage(stub.gl, {
+      downsample: { id: "downsample" } as unknown as WebGLProgram,
+      blur: { id: "blur" } as unknown as WebGLProgram,
+    });
+    expect(asked.filter(([, name]) => name === "u_gamma")).toEqual([["downsample", "u_gamma"]]);
+  });
+
+  it("the downsample raises each fetch to the gamma before weighing it, and only when the gamma is not 1", () => {
+    const code = DOWNSAMPLE_FRAGMENT_SHADER_SOURCE.split("\n")
+      .map((line) => line.replace(/\/\/.*$/, "").trim())
+      .filter(Boolean);
+    const fetch = code.indexOf("vec4 texel = textureLod(u_source, vec2(u, v), 0.0);");
+    expect(fetch).toBeGreaterThan(-1);
+    // The three lines of a fetch, in this order: read, raise, weigh.
+    expect(code.slice(fetch, fetch + 3)).toEqual([
+      "vec4 texel = textureLod(u_source, vec2(u, v), 0.0);",
+      "if (u_gamma != 1.0) texel.rgb = pow(texel.rgb, vec3(u_gamma));",
+      "acc += texel * (weightX * weightY);",
+    ]);
+    // One fetch in the whole shader, so every texel that is averaged went through it.
+    expect(code.join("\n").match(/textureLod\(/g)).toHaveLength(1);
+    // The colour only: alpha is averaged as it is. Nothing else in the shader is a power,
+    // and the gamma is used nowhere else (the average itself is not raised back).
+    expect(code.join("\n").match(/\bpow\(/g)).toHaveLength(1);
+    expect(code.join("\n").match(/\bu_gamma\b/g)).toHaveLength(3);
+    expect(code.join("\n")).not.toMatch(/texel\.(a|rgba|w)\b/);
+  });
 });
 
 describe("blurredSceneMatches", () => {
@@ -491,6 +532,36 @@ describe("blurredSceneMatches", () => {
     keyless.key.sceneKey = null;
     expect(blurredSceneMatches(keyless, { ...keyless.key })).toBe(false);
   });
+
+  it("takes a key without a gamma as averaged in plain colour: gamma 1", () => {
+    const key = { sceneKey: "k", sceneWidth: 10, sceneHeight: 20, blurRadiusPx: 3 };
+    // The scene has none either.
+    expect(blurredSceneMatches(scene(), { ...key, gamma: 1 })).toBe(true);
+    expect(blurredSceneMatches(scene(), { ...key, gamma: undefined })).toBe(true);
+    const plain = scene();
+    plain.key = { ...key, gamma: 1 };
+    expect(blurredSceneMatches(plain, key)).toBe(true);
+    expect(blurredSceneMatches(plain, { ...key, gamma: 1 })).toBe(true);
+  });
+
+  it("does not match a scene averaged in another gamma", () => {
+    const key = { sceneKey: "k", sceneWidth: 10, sceneHeight: 20, blurRadiusPx: 3 };
+    // A plain scene is not a frosted one...
+    expect(blurredSceneMatches(scene(), { ...key, gamma: 1.4 })).toBe(false);
+    expect(blurredSceneMatches(scene(), { ...key, gamma: 0.8 })).toBe(false);
+    // ...nor a frosted one a plain one, or one frosted in another gamma.
+    const frosted = scene();
+    frosted.key = { ...key, gamma: 1.4 };
+    expect(blurredSceneMatches(frosted, key)).toBe(false);
+    expect(blurredSceneMatches(frosted, { ...key, gamma: 1 })).toBe(false);
+    expect(blurredSceneMatches(frosted, { ...key, gamma: 0.8 })).toBe(false);
+    expect(blurredSceneMatches(frosted, { ...key, gamma: 1.4 })).toBe(true);
+    // The gamma is one more thing to match, not the only one.
+    expect(blurredSceneMatches(frosted, { ...key, gamma: 1.4, blurRadiusPx: 4 })).toBe(false);
+    expect(blurredSceneMatches(frosted, { ...key, gamma: 1.4, sceneKey: "other" })).toBe(false);
+    frosted.key = { ...key, gamma: 1.4, sceneKey: null };
+    expect(blurredSceneMatches(frosted, { ...key, gamma: 1.4, sceneKey: null })).toBe(false);
+  });
 });
 
 describe("prepareBlurredScene", () => {
@@ -503,7 +574,16 @@ describe("prepareBlurredScene", () => {
     const vao = {} as WebGLVertexArrayObject;
     const prepare = (
       target: ReturnType<typeof createBlurredScene>,
-      options: { width: number; height: number; blur: number; pixelRatio?: number; source?: [number, number]; fit?: "cover" | "fill" },
+      options: {
+        width: number;
+        height: number;
+        blur: number;
+        pixelRatio?: number;
+        source?: [number, number];
+        fit?: "cover" | "fill";
+        /** The power the scene is averaged in; left out, the call is made without one. */
+        gamma?: number;
+      },
     ) => {
       const pixelRatio = options.pixelRatio ?? 1;
       const scene = document.createElement("canvas");
@@ -523,7 +603,22 @@ describe("prepareBlurredScene", () => {
       const sceneW = Math.round(options.width * pixelRatio);
       const sceneH = Math.round(options.height * pixelRatio);
       const radius = Math.round(options.blur * pixelRatio);
-      prepareBlurredScene(stub.gl, stage, vao, target, input, sceneW, sceneH, radius, pixelRatio);
+      if (options.gamma === undefined) {
+        prepareBlurredScene(stub.gl, stage, vao, target, input, sceneW, sceneH, radius, pixelRatio);
+      } else {
+        prepareBlurredScene(
+          stub.gl,
+          stage,
+          vao,
+          target,
+          input,
+          sceneW,
+          sceneH,
+          radius,
+          pixelRatio,
+          options.gamma,
+        );
+      }
       return { plan: planBlur(sceneW, sceneH, radius), scene };
     };
     return { ...stub, stage, prepare, uniform: (name: string) => lastUniform(stub.uniformCalls, name) };
@@ -812,6 +907,109 @@ describe("prepareBlurredScene", () => {
     const key = target.key;
     prepare(target, { width: 64, height: 48, blur: 2 });
     expect(target.key).toBe(key);
+    prepare(target, { width: 64, height: 48, blur: 2, gamma: 1.4 });
+    expect(target.key).toBe(key);
+    expect("gamma" in target.key).toBe(false);
+  });
+
+  describe("the gamma the scene is averaged in", () => {
+    /** The gamma each downsample pass was given, in order. */
+    const gammas = (uniformCalls: ReadonlyArray<{ name: string; values: unknown[] }>) =>
+      uniformCalls.filter((call) => call.name === "u_gamma").map((call) => call.values);
+
+    it.each([
+      ["no blur", { width: 64, height: 48, blur: 0 }, 1],
+      ["a small blur, at device resolution", { width: 64, height: 48, blur: 2 }, 3],
+      ["a large blur, on a cell grid", { width: 240, height: 120, blur: 12, pixelRatio: 2 }, 3],
+      ["a coarser source under a heavy blur", { width: 200, height: 100, blur: 12, source: [100, 100] }, 3],
+    ] as const)("is 1 unless one is given: %s", (_name, options, passes) => {
+      const { gl, prepare, uniformCalls, drawTargets, calls } = setup();
+      prepare(createBlurredScene(gl), {
+        ...options,
+        source: "source" in options ? [...options.source] : undefined,
+      });
+      expect(drawTargets).toHaveLength(passes);
+      // One downsample pass, told to average plain colour.
+      expect(gammas(uniformCalls)).toEqual([[1]]);
+      expect(calls.filter((call) => call === "uniform1f")).toHaveLength(1);
+    });
+
+    it.each([
+      ["no blur", { width: 64, height: 48, blur: 0 }],
+      ["a small blur, at device resolution", { width: 64, height: 48, blur: 2 }],
+      ["a large blur, on a cell grid", { width: 240, height: 120, blur: 12, pixelRatio: 2 }],
+      ["a finer source at device resolution", { width: 100, height: 50, blur: 2, source: [800, 400] }],
+      [
+        "a marginally finer source under a heavy blur",
+        { width: 100, height: 50, blur: 12, source: [120, 60] },
+      ],
+    ] as const)("goes to the one pass that reads the source: %s", (_name, options) => {
+      const { gl, prepare, uniformCalls } = setup();
+      prepare(createBlurredScene(gl), {
+        ...options,
+        source: "source" in options ? [...options.source] : undefined,
+        gamma: 1.4,
+      });
+      expect(gammas(uniformCalls)).toEqual([[1.4]]);
+    });
+
+    it("is sent as it is given, above 1 or below, and again for every scene", () => {
+      const { gl, prepare, uniformCalls } = setup();
+      const target = createBlurredScene(gl);
+      prepare(target, { width: 64, height: 48, blur: 2, gamma: 0.8 });
+      prepare(target, { width: 64, height: 48, blur: 2, gamma: 0.8 });
+      prepare(target, { width: 64, height: 48, blur: 2, gamma: 2.5 });
+      // Nothing is remembered: the next scene without one is plain again.
+      prepare(target, { width: 64, height: 48, blur: 2 });
+      prepare(target, { width: 64, height: 48, blur: 2, gamma: 1 });
+      expect(gammas(uniformCalls)).toEqual([[0.8], [0.8], [2.5], [1], [1]]);
+    });
+
+    it("of a finer source resampled first goes to the first pass only: the second reads what is already raised", () => {
+      const { gl, prepare, drawTargets, stage, uniformCalls } = setup();
+      const target = createBlurredScene(gl);
+      prepare(target, { width: 100, height: 50, blur: 12, source: [400, 200], gamma: 1.4 });
+      // source -> scratch (scene resolution) -> target grid -> scratch -> target.
+      expect(drawTargets).toEqual([stage.scratchFbo, target.fbo, stage.scratchFbo, target.fbo]);
+      expect(gammas(uniformCalls)).toEqual([[1.4], [1]]);
+      // Each is sent with its own pass: after that pass's other uniforms, before the next's.
+      const order = uniformCalls
+        .map((call) => call.name)
+        .filter((name) => name === "u_gamma" || name === "u_cells");
+      expect(order).toEqual(["u_cells", "u_gamma", "u_cells", "u_gamma"]);
+
+      // Without a gamma both passes average plain colour.
+      uniformCalls.length = 0;
+      prepare(target, { width: 100, height: 50, blur: 12, source: [400, 200] });
+      expect(gammas(uniformCalls)).toEqual([[1], [1]]);
+    });
+
+    it("changes nothing else about how the scene is prepared", () => {
+      const plain = setup();
+      const frosted = setup();
+      for (const options of [
+        { width: 64, height: 48, blur: 0 },
+        { width: 64, height: 48, blur: 2 },
+        { width: 240, height: 120, blur: 12, pixelRatio: 2 },
+        { width: 100, height: 50, blur: 12, source: [400, 200] as [number, number] },
+      ]) {
+        const a = createBlurredScene(plain.gl);
+        const b = createBlurredScene(frosted.gl);
+        plain.prepare(a, options);
+        frosted.prepare(b, { ...options, gamma: 1.4 });
+        expect([b.width, b.height, b.uvScale, b.uvOffset]).toEqual([
+          a.width,
+          a.height,
+          a.uvScale,
+          a.uvOffset,
+        ]);
+      }
+      const others = (calls: ReadonlyArray<{ name: string; values: unknown[] }>) =>
+        calls.filter((call) => call.name !== "u_gamma").map((call) => [call.name, call.values]);
+      expect(others(frosted.uniformCalls)).toEqual(others(plain.uniformCalls));
+      expect(frosted.calls).toEqual(plain.calls);
+      expect(frosted.drawTargets).toHaveLength(plain.drawTargets.length);
+    });
   });
 
   it("releases what it created", () => {

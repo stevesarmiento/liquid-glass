@@ -107,13 +107,20 @@ const THUMB_UNIFORMS = [
   "u_tintShadow",
 ] as const;
 
+/** The surface program's own (thumb.frag.glsl compiled with SURFACE). */
+const SURFACE_ONLY_UNIFORMS = ["u_tone", "u_colour", "u_cast"] as const;
+
+/** What the thumb program has and the surface program does not. */
+const THUMB_ONLY_UNIFORMS: readonly string[] = ["u_pinch", "u_rim", "u_face"];
+
 /** Every uniform of the glass shaders, across all kinds. */
 export type GlassUniformName =
   | (typeof SCENE_UNIFORMS)[number]
   | (typeof MAP_UNIFORMS)[number]
   | (typeof RECT_UNIFORMS)[number]
   | (typeof MERGED_UNIFORMS)[number]
-  | (typeof THUMB_UNIFORMS)[number];
+  | (typeof THUMB_UNIFORMS)[number]
+  | (typeof SURFACE_ONLY_UNIFORMS)[number];
 
 const ALL_UNIFORMS: readonly GlassUniformName[] = [
   ...SCENE_UNIFORMS,
@@ -121,6 +128,7 @@ const ALL_UNIFORMS: readonly GlassUniformName[] = [
   ...RECT_UNIFORMS,
   ...MERGED_UNIFORMS,
   ...THUMB_UNIFORMS,
+  ...SURFACE_ONLY_UNIFORMS,
 ];
 
 /** Position of each uniform in a program's `locations` and (times four) `values`. */
@@ -132,6 +140,13 @@ const SLOT = Object.fromEntries(ALL_UNIFORMS.map((name, index) => [name, index])
 /** The uniforms the program of this kind declares (the others do not exist in it). */
 export function glassUniformNames(kind: GlassProgramKind): readonly GlassUniformName[] {
   if (kind === "thumb") return [...SCENE_UNIFORMS, ...THUMB_UNIFORMS];
+  if (kind === "surface") {
+    return [
+      ...SCENE_UNIFORMS,
+      ...THUMB_UNIFORMS.filter((name) => !THUMB_ONLY_UNIFORMS.includes(name)),
+      ...SURFACE_ONLY_UNIFORMS,
+    ];
+  }
   return kind === "merged"
     ? [...SCENE_UNIFORMS, ...MAP_UNIFORMS, ...MERGED_UNIFORMS]
     : [...SCENE_UNIFORMS, ...MAP_UNIFORMS, ...RECT_UNIFORMS];

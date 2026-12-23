@@ -4,6 +4,8 @@ import { getCachedDisplacementMap } from "../../engine/map-cache";
 import type { LensParams, LiquidGlassEngine } from "../../engine/types";
 import type { GlassCanvasSource } from "../cpu/local-canvas";
 import { addGlassStageTime, glassNow } from "../../scene/perf-stats";
+import { surfaceViewport } from "../../surface/geometry";
+import type { GlassSurfaceDraw } from "../../surface/look";
 import { thumbViewport } from "../../thumb/geometry";
 import type { GlassThumbLens } from "../../thumb/look";
 import { NEUTRAL_DISPLACEMENT_MAP } from "../contract";
@@ -55,6 +57,13 @@ export interface LocalGlassWebglRenderInput {
    * the shadow (`cssLeft` / `cssTop` say where it starts).
    */
   thumb?: GlassThumbLens;
+  /**
+   * Draw a surface (a button, a menu, a dialog) as one body of glass instead
+   * (see `src/surface/`). As for a thumb, only the lens's box and radius are
+   * used, and the output reaches past the box for the hairline and the
+   * shadow. Ignored with `thumb`.
+   */
+  surface?: GlassSurfaceDraw;
 }
 
 /** buildLocalGlassDrawInput's input: everything but the renderer. */
@@ -68,7 +77,7 @@ export interface LocalGlassDrawBuild {
   cssHeight: number;
   /**
    * Where the output starts, relative to the lens's top-left corner, CSS px:
-   * 0 unless the draw reaches past the lens (a thumb).
+   * 0 unless the draw reaches past the lens (a thumb, a surface).
    */
   cssLeft: number;
   cssTop: number;
@@ -143,8 +152,10 @@ export function buildLocalGlassDrawInput(spec: LocalGlassDrawSpec): LocalGlassDr
     radius: lens.radius,
   };
 
-  if (spec.thumb) {
-    const viewport = thumbViewport(geometry, spec.thumb.look, pixelRatio);
+  if (spec.thumb || spec.surface) {
+    const viewport = spec.thumb
+      ? thumbViewport(geometry, spec.thumb.look, pixelRatio)
+      : surfaceViewport(geometry, spec.surface!.look, pixelRatio);
     return {
       input: {
         scene: spec.sceneCanvas,
@@ -158,6 +169,7 @@ export function buildLocalGlassDrawInput(spec: LocalGlassDrawSpec): LocalGlassDr
         fit: "fill",
         pixelRatio,
         thumb: spec.thumb,
+        surface: spec.thumb ? undefined : spec.surface,
       },
       cssWidth: viewport.width,
       cssHeight: viewport.height,

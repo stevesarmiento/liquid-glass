@@ -6,6 +6,10 @@
 // between them. `u_cells` cells cover the scene, with `u_pad` more on every
 // side; reads are clamped to `u_borderMin`..`u_borderMax`, the scene's
 // outermost pixels in source texels.
+//
+// `u_gamma` other than 1 averages in that power of the colour (a frosted
+// surface's scene, see src/surface/look.ts): each fetch is raised to it, and
+// whoever reads the result raises it to the inverse.
 precision highp float;
 uniform sampler2D u_source;
 uniform vec2 u_cells;
@@ -17,6 +21,7 @@ uniform vec2 u_borderMin;
 uniform vec2 u_borderMax;
 uniform vec2 u_reach;
 uniform vec2 u_pairs;
+uniform float u_gamma;
 out vec4 o_color;
 
 // Tent weight of the texel with index `texel` (its centre is half a texel on).
@@ -51,7 +56,9 @@ void main() {
       float weightX = nearX + farX;
       if (weightX <= 0.0) continue;
       float u = clamp(x + 0.5 + farX / weightX, u_borderMin.x, u_borderMax.x) / u_sourceSize.x;
-      acc += textureLod(u_source, vec2(u, v), 0.0) * (weightX * weightY);
+      vec4 texel = textureLod(u_source, vec2(u, v), 0.0);
+      if (u_gamma != 1.0) texel.rgb = pow(texel.rgb, vec3(u_gamma));
+      acc += texel * (weightX * weightY);
       total += weightX * weightY;
     }
   }

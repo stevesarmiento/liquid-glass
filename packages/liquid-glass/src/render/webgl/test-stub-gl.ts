@@ -16,7 +16,7 @@ export interface StubGlOptions {
 const COMPLETION_STATUS_KHR = 0x91b1;
 
 /** What a stub program was built to do, told from its fragment shader. */
-export type StubProgramKind = "rect" | "merged" | "thumb" | "downsample" | "blur" | "other";
+export type StubProgramKind = "rect" | "merged" | "thumb" | "surface" | "downsample" | "blur" | "other";
 
 export interface StubProgram {
   /** 1 for the first program created, and so on. */
@@ -32,7 +32,10 @@ function kindOfFragment(source: string): StubProgramKind {
   if (source.includes("#define MERGED 0\n")) return "rect";
   if (source.includes("#define MAX_DOWNSAMPLE_PAIRS ")) return "downsample";
   if (source.includes("#define MAX_BLUR_PAIRS ")) return "blur";
-  if (source.includes("vec4 composeThumb(")) return "thumb";
+  // The thumb and the surface programs are one file: both hold composeThumb and
+  // composeSurface, and the flag at the top says which of the two is compiled.
+  if (source.includes("#define SURFACE 1\n")) return "surface";
+  if (source.includes("#define SURFACE 0\n")) return "thumb";
   return "other";
 }
 

@@ -37,6 +37,7 @@ import {
   drawGlassPass,
   getWebgl2Context,
   safeGetLoseContextExtension,
+  sceneBlur,
   uploadMapTexture,
   type GlResources,
   type PendingResources,
@@ -44,7 +45,6 @@ import {
 import { glassProgramsSettled, requestGlassProgram, requireGlassProgram } from "./webgl/glass-programs";
 import { pollUntil } from "./webgl/programs";
 import { GLASS_PROGRAM_KINDS, drawProgramKind, type GlassProgramKind } from "./webgl/shaders";
-import { thumbBlur } from "../thumb/optics";
 
 /** The glass programs a compositor builds on its own when builds run in the background. */
 const STARTUP_PROGRAM_KINDS: readonly GlassProgramKind[] = ["rect", "merged"];
@@ -145,6 +145,12 @@ export interface GlassCompositorTarget {
   canvas: HTMLCanvasElement;
   /** Called when the compositor permanently fails; switch to the CPU path. */
   onFallback?: () => void;
+  /**
+   * Called each time glass has been copied into `canvas`. A draw queued
+   * while its program is still building lands some frames after `update()`:
+   * this says when.
+   */
+  onDraw?: () => void;
 }
 
 export interface GlassCompositorInstance {
@@ -695,14 +701,14 @@ export function createGlassCompositor(options: CreateGlassCompositorOptions = {}
     const { record, input, pixelRatio, sceneW, sceneH } = job;
     // Each instance owns its blurred scene, so the cache check is just "does
     // my texture already hold this content".
-    // A thumb's blur is its look's (none by default).
-    const blur = input.thumb ? thumbBlur(input.thumb.look) : input.lens.blur;
-    const blurRadiusPx = Math.round(Math.max(0, blur) * pixelRatio);
+    // A thumb's blur is its look's (none by default); a surface's is its frost.
+    const { blurRadiusPx, gamma } = sceneBlur(input, pixelRatio);
     const key = {
       sceneKey: input.sceneKey ?? null,
       sceneWidth: sceneW,
       sceneHeight: sceneH,
       blurRadiusPx,
+      gamma,
     };
     const scene = (record.scene ??= createBlurredScene(gl));
     const cacheValid = blurredSceneMatches(scene, key);
@@ -711,7 +717,7 @@ export function createGlassCompositor(options: CreateGlassCompositorOptions = {}
       // Unkeyed while it is being rewritten: a throw part-way leaves it
       // untrusted instead of matching its old key.
       scene.key = { ...key, sceneKey: null };
-      prepareBlurredScene(gl, r.blur, r.vao, scene, input, sceneW, sceneH, blurRadiusPx, pixelRatio);
+      prepareBlurredScene(gl, r.blur, r.vao, scene, input, sceneW, sceneH, blurRadiusPx, pixelRatio, gamma);
       scene.key = key;
     }
     accountScene(record, scene);
@@ -816,6 +822,7 @@ export function createGlassCompositor(options: CreateGlassCompositorOptions = {}
     fitChooser.copyTook(copyMs);
     setGlassCanvasFit(fitChooser.fit);
     addGlassStageTime("blit", glassNow() - startedAt);
+    for (const { job } of placed) job.record.target.onDraw?.();
   }
 
   /** Draws every queued instance now, waiting for the shader programs if they are still building. */

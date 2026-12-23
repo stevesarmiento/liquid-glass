@@ -37,11 +37,14 @@ import {
   setUniform2f,
   setUniform3f,
   setUniform4f,
+  type GlassProgram,
   type GlassPrograms,
 } from "./glass-programs";
 import { beginProgramBuild, pollUntil } from "./programs";
+import { surfaceBlurRadiusPx, surfaceFrostGamma } from "../../surface/look";
 import { THUMB_REST_RIM } from "../../thumb/look";
-import { resolveThumbOptics, thumbBlur, thumbChroma } from "../../thumb/optics";
+import { resolveThumbOptics, thumbBlur, thumbChroma, type ThumbOpticsLook } from "../../thumb/optics";
+import type { GlassThumbTint } from "../../thumb/tint";
 import {
   GLASS_VERTEX_SHADER_SOURCE,
   drawProgramKind,
@@ -371,22 +374,34 @@ export function createWebglGlassRenderer(
       }
 
       // Match the CPU path: blur radius in device pixels. A thumb's is its look's (none by default).
-      const blur = input.thumb ? thumbBlur(input.thumb.look) : input.lens.blur;
-      const blurRadiusPx = Math.round(Math.max(0, blur) * pixelRatio);
+      // A surface's is its frost, averaged in the look's gamma.
+      const { blurRadiusPx, gamma } = sceneBlur(input, pixelRatio);
       const key = {
         sceneKey: input.sceneKey ?? null,
         sceneWidth: sceneW,
         sceneHeight: sceneH,
         blurRadiusPx,
+        gamma,
       };
       const cacheValid = blurredSceneMatches(r.scene, key);
       countBlurCache(cacheValid);
       if (!cacheValid) {
-        prepareBlurredScene(gl, r.blur, r.vao, r.scene, input, sceneW, sceneH, blurRadiusPx, pixelRatio);
+        prepareBlurredScene(
+          gl,
+          r.blur,
+          r.vao,
+          r.scene,
+          input,
+          sceneW,
+          sceneH,
+          blurRadiusPx,
+          pixelRatio,
+          gamma,
+        );
         r.scene.key = key;
       }
 
-      if (!input.thumb && r.uploadedMap !== input.map) {
+      if (!input.thumb && !input.surface && r.uploadedMap !== input.map) {
         uploadMapTexture(gl, r.mapTexture, input.map);
         r.uploadedMap = input.map;
       }
@@ -693,50 +708,40 @@ export function drawGlassPass(
       THUMB_REST_RIM.falloff,
       THUMB_REST_RIM.dispersion,
     );
-    // The library's own lens over the thumb's (src/thumb/optics.ts). Off, the shader skips it.
-    const optics = resolveThumbOptics(look, { hx: halfW, hy: halfH, radius });
-    setUniform2f(gl, p, "u_opticsMode", optics ? 1 : 0, thumbChroma(look));
-    if (optics) {
-      setUniform4f(gl, p, "u_optics", optics.scaleX, optics.scaleY, optics.depth, optics.splay);
-      setUniform4f(gl, p, "u_opticsDome", optics.domeRx, optics.domeRy, optics.domeScaleX, optics.domeScaleY);
-      setUniform4f(gl, p, "u_opticsLight", optics.glow, optics.edge, optics.glowThreshold, optics.glowRange);
-      setUniform4f(
-        gl,
-        p,
-        "u_opticsLightShape",
-        optics.glowExponent,
-        optics.edgeExponent,
-        optics.lightX,
-        optics.lightY,
-      );
-    }
-    // A glass tint over the lens (src/thumb/tint.ts). Without one the shader skips it.
-    const tint = thumb.tint;
-    setUniform2f(gl, p, "u_tintMode", tint ? 1 : 0, tint ? tint.saturation : 1);
-    if (tint) {
-      setUniform4f(gl, p, "u_tintFill", tint.fill[0], tint.fill[1], tint.fill[2], tint.fill[3]);
-      setUniform4f(gl, p, "u_tintBorder", tint.border[0], tint.border[1], tint.border[2], tint.border[3]);
-      setUniform4f(gl, p, "u_tintGlow", tint.glow[0], tint.glow[1], tint.glow[2], tint.glow[3]);
-      setUniform4f(
-        gl,
-        p,
-        "u_tintGlowBox",
-        tint.glowAnchor[0],
-        tint.glowAnchor[1],
-        tint.glowRadii[0],
-        tint.glowRadii[1],
-      );
-      setUniform4f(
-        gl,
-        p,
-        "u_tintGlowShape",
-        tint.glowCore,
-        tint.glowSpread,
-        Math.cos(tint.glowRotation),
-        Math.sin(tint.glowRotation),
-      );
-      setUniform4f(gl, p, "u_tintShadow", tint.shadow[0], tint.shadow[1], tint.shadow[2], tint.shadowScale);
-    }
+    setLensAndTintUniforms(gl, p, look, thumb.tint, halfW, halfH, radius);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    addGlassStageTime("glass", glassNow() - startedAt);
+    return;
+  }
+
+  if (p.kind === "surface" && input.surface) {
+    const surface = input.surface;
+    const look = surface.look;
+    const halfW = geometry.width / 2;
+    const halfH = geometry.height / 2;
+    setUniform4f(gl, p, "u_box", geometry.left + halfW, geometry.top + halfH, halfW, halfH);
+    // CSS px per output pixel: the width of the anti-aliasing ramp.
+    setUniform3f(gl, p, "u_corner", radius, look.smoothing, viewport.width / outW);
+    const light = clamp01(surface.light ?? 0) * look.pressLight;
+    setUniform4f(gl, p, "u_state", light, surface.alpha ?? 1, clamp01(look.dim), 0);
+    setUniform4f(gl, p, "u_tone", look.lift, look.gain, look.curve, look.saturation);
+    setUniform4f(gl, p, "u_colour", look.tintColorR, look.tintColorG, look.tintColorB, look.tintColor);
+    setUniform4f(gl, p, "u_cast", look.shadowX, look.shadowY, look.shadowBlur / 2, look.shadowSpread);
+    setUniform4f(gl, p, "u_lighting", look.shine, look.sheen, look.hairline, look.hairlineCap);
+    setUniform4f(gl, p, "u_shadow", look.shadow, 0, 0, 0);
+    // The scene holds the frost in the gamma it was averaged in: the shader undoes that.
+    setUniform2f(gl, p, "u_edge", look.hairlineWidth, 1 / (scene.key.gamma ?? 1));
+    // Never an outward pull, nor a falloff under 0.5 (src/surface/shade.ts holds them the same).
+    setUniform4f(
+      gl,
+      p,
+      "u_rest",
+      look.bezel,
+      Math.max(0, look.pull),
+      Math.max(0.5, look.falloff),
+      clamp01(look.dispersion),
+    );
+    setLensAndTintUniforms(gl, p, look, surface.tint, halfW, halfH, radius);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     addGlassStageTime("glass", glassNow() - startedAt);
     return;
@@ -825,6 +830,85 @@ export function drawGlassPass(
 
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   addGlassStageTime("glass", glassNow() - startedAt);
+}
+
+const clamp01 = (value: number): number => Math.min(Math.max(value, 0), 1);
+
+/**
+ * What the thumb and the surface programs share beyond their looks: the
+ * library's own lens and a glass tint, for a box of this half size.
+ */
+function setLensAndTintUniforms(
+  gl: WebGL2RenderingContext,
+  p: GlassProgram,
+  look: ThumbOpticsLook,
+  tint: GlassThumbTint | null | undefined,
+  halfW: number,
+  halfH: number,
+  radius: number,
+): void {
+  // The library's own lens over the look's (src/thumb/optics.ts). Off, the shader skips it.
+  const optics = resolveThumbOptics(look, { hx: halfW, hy: halfH, radius });
+  setUniform2f(gl, p, "u_opticsMode", optics ? 1 : 0, thumbChroma(look));
+  if (optics) {
+    setUniform4f(gl, p, "u_optics", optics.scaleX, optics.scaleY, optics.depth, optics.splay);
+    setUniform4f(gl, p, "u_opticsDome", optics.domeRx, optics.domeRy, optics.domeScaleX, optics.domeScaleY);
+    setUniform4f(gl, p, "u_opticsLight", optics.glow, optics.edge, optics.glowThreshold, optics.glowRange);
+    setUniform4f(
+      gl,
+      p,
+      "u_opticsLightShape",
+      optics.glowExponent,
+      optics.edgeExponent,
+      optics.lightX,
+      optics.lightY,
+    );
+  }
+  // A glass tint over the lens (src/thumb/tint.ts). Without one the shader skips it.
+  setUniform2f(gl, p, "u_tintMode", tint ? 1 : 0, tint ? tint.saturation : 1);
+  if (tint) {
+    setUniform4f(gl, p, "u_tintFill", tint.fill[0], tint.fill[1], tint.fill[2], tint.fill[3]);
+    setUniform4f(gl, p, "u_tintBorder", tint.border[0], tint.border[1], tint.border[2], tint.border[3]);
+    setUniform4f(gl, p, "u_tintGlow", tint.glow[0], tint.glow[1], tint.glow[2], tint.glow[3]);
+    setUniform4f(
+      gl,
+      p,
+      "u_tintGlowBox",
+      tint.glowAnchor[0],
+      tint.glowAnchor[1],
+      tint.glowRadii[0],
+      tint.glowRadii[1],
+    );
+    setUniform4f(
+      gl,
+      p,
+      "u_tintGlowShape",
+      tint.glowCore,
+      tint.glowSpread,
+      Math.cos(tint.glowRotation),
+      Math.sin(tint.glowRotation),
+    );
+    setUniform4f(gl, p, "u_tintShadow", tint.shadow[0], tint.shadow[1], tint.shadow[2], tint.shadowScale);
+  }
+}
+
+/**
+ * What a draw's scene is blurred by: the box radius in scene pixels, and
+ * the power it is averaged in. A lens's is its `blur`; a thumb's its
+ * look's (none by default); a surface's its frost, in the look's gamma.
+ */
+export function sceneBlur(
+  input: Pick<WebglGlassDrawInput, "lens" | "thumb" | "surface">,
+  pixelRatio: number,
+): { blurRadiusPx: number; gamma: number } {
+  if (!input.thumb && input.surface) {
+    return {
+      blurRadiusPx: surfaceBlurRadiusPx(input.surface.look, pixelRatio),
+      gamma: surfaceFrostGamma(input.surface.look, pixelRatio),
+    };
+  }
+  const blur = input.thumb ? thumbBlur(input.thumb.look) : input.lens.blur;
+  return { blurRadiusPx: Math.round(Math.max(0, blur) * pixelRatio), gamma: 1 };
 }
 
 /** @internal Shared with the glass compositor. */

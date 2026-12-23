@@ -33,8 +33,15 @@ export function thumbViewport(
   look: Pick<GlassThumbLook, "shadowBlur" | "shadowOffset" | "hairlineWidth">,
   pixelRatio: number,
 ): ThumbViewport {
+  return bleedViewport(lens, thumbBleed(look, Math.min(lens.width, lens.height)), pixelRatio);
+}
+
+/**
+ * `lens` grown by `bleed` CSS px on every side and snapped outward to whole
+ * device pixels of the scene (whose origin is taken to be on one).
+ */
+export function bleedViewport(lens: ThumbLensBox, bleed: number, pixelRatio: number): ThumbViewport {
   const ratio = pixelRatio > 0 && Number.isFinite(pixelRatio) ? pixelRatio : 1;
-  const bleed = thumbBleed(look, Math.min(lens.width, lens.height));
   const x0 = Math.floor((lens.left - bleed) * ratio);
   const y0 = Math.floor((lens.top - bleed) * ratio);
   const x1 = Math.ceil((lens.left + lens.width + bleed) * ratio);
