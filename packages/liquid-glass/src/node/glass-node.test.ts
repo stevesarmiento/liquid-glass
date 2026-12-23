@@ -1585,7 +1585,7 @@ describe("createGlassNode", () => {
         expect(webglPaints()).toHaveLength(2);
         expect(lastWebgl().thumb).toBeUndefined();
         expect(lastWebgl().surface).toBe(surface);
-        expect(lastWebgl().sceneKey).toBe("v:1|88,20|z:1");
+        expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:1");
         expect(surfaceOf(handle).style.display).toBe("none");
 
         handle.update({ thumb });
@@ -1671,14 +1671,13 @@ describe("createGlassNode", () => {
     });
 
     describe("its scene key", () => {
-      it("keeps the lens position, unlike a thumb's: a source may read it while drawing", () => {
+      it("does not name where the box is, like a thumb's: the scene is the same wherever the box is", () => {
         create({ surface });
-        expect(lastWebgl().sceneKey).toBe("v:1|88,20|z:1");
+        expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:1");
       });
 
-      it("follows the box as it moves", () => {
+      it("stays as it is while the box moves and grows: a press draws from the scene as it was", () => {
         const handle = create({ surface });
-        const keys = new Set([lastWebgl().sceneKey]);
         for (const [lensX, lensY] of [
           [90, 20],
           [120.5, 20],
@@ -1686,43 +1685,40 @@ describe("createGlassNode", () => {
         ]) {
           handle.update({ lensX, lensY });
           flushFrame();
-          expect(lastWebgl()).toMatchObject({ lensX, lensY, sceneKey: `v:1|${lensX},${lensY}|z:1` });
-          keys.add(lastWebgl().sceneKey);
+          expect(lastWebgl()).toMatchObject({ lensX, lensY, sceneKey: "v:1|0,0|z:1" });
         }
-        expect(keys.size).toBe(4);
-        expect(webglPaints()).toHaveLength(4);
-      });
-
-      it("zoomed, still names the lens's corner, not its centre", () => {
-        const handle = create({ surface, sourceZoom: 0.8 });
-        expect(lastWebgl().sceneKey).toBe("v:1|88,20|z:0.8");
-        expect(lastWebgl().sourceZoom).toBe(0.8);
-
-        // A box that grows about its centre has a new corner, and so a new key.
-        handle.update({ lens: { width: 80, height: 48, radius: 24 }, lensX: 80, lensY: 16 });
-        flushFrame();
-        expect(lastWebgl().sceneKey).toBe("v:1|80,16|z:0.8");
-      });
-
-      it("does not change when only the box's size does", () => {
-        const handle = create({ surface });
         handle.update({ lens: { width: 80, height: 48, radius: 24 } });
         flushFrame();
-        expect(webglPaints()).toHaveLength(2);
-        expect(lastWebgl().sceneKey).toBe("v:1|88,20|z:1");
+        expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:1");
+        // Drawn every time all the same: the glass is elsewhere.
+        expect(webglPaints()).toHaveLength(5);
+      });
+
+      it("zoomed, names the box's centre: the zoom is about it", () => {
+        const handle = create({ surface, sourceZoom: 0.8 });
+        expect(lastWebgl().sceneKey).toBe("v:1|120,40|z:0.8");
+        expect(lastWebgl().sourceZoom).toBe(0.8);
+
+        // A box that grows about its centre keeps its key; one that moves does not.
+        handle.update({ lens: { width: 80, height: 48, radius: 24 }, lensX: 80, lensY: 16 });
+        flushFrame();
+        expect(lastWebgl().sceneKey).toBe("v:1|120,40|z:0.8");
+        handle.update({ lensX: 90 });
+        flushFrame();
+        expect(lastWebgl().sceneKey).toBe("v:1|130,40|z:0.8");
       });
 
       it("follows the source's version and zoom", () => {
         const handle = create({ surface });
         handle.update({ sourceVersion: 2 });
         flushFrame();
-        expect(lastWebgl().sceneKey).toBe("v:2|88,20|z:1");
+        expect(lastWebgl().sceneKey).toBe("v:2|0,0|z:1");
         handle.update({ sourceZoom: 1.25 });
         flushFrame();
-        expect(lastWebgl().sceneKey).toBe("v:2|88,20|z:1.25");
+        expect(lastWebgl().sceneKey).toBe("v:2|120,40|z:1.25");
         handle.update({ sourceVersion: "b" });
         flushFrame();
-        expect(lastWebgl().sceneKey).toBe("v:b|88,20|z:1.25");
+        expect(lastWebgl().sceneKey).toBe("v:b|120,40|z:1.25");
       });
 
       it("is none without a source version, like any node", () => {
@@ -1836,7 +1832,7 @@ describe("createGlassNode", () => {
       expect(cpuPaints()[0][0]).toBe(canvasOf(handle));
       expect(cpuPaints()[0][1].surface).toEqual(lit(1));
       expect(cpuPaints()[0][1].thumb).toBeUndefined();
-      expect(cpuPaints()[0][1].sceneKey).toBe("v:1|88,20|z:1");
+      expect(cpuPaints()[0][1].sceneKey).toBe("v:1|0,0|z:1");
       expect(surfaceOf(handle).style.display).toBe("none");
 
       // No second CPU draw of the same thing, and the GPU is not tried again.

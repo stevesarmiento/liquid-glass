@@ -259,14 +259,21 @@ describe("GlassNode and the shared painter", () => {
 
       expect(webglPaints()).toHaveLength(1);
       expect(lastWebgl().surface).toBe(surface);
-      // The scene is keyed like any node's: by where the lens is.
-      expect(lastWebgl().sceneKey).toBe("v:1|88,20|z:1");
+      // The scene is keyed without the box's place: it is the same wherever the box is in it.
+      expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:1");
       expect(lastWebgl().lens).toEqual(resolveNodeLens(BASE.lens, 0, window.devicePixelRatio || 1));
 
       render({ surface, lensX: 100 });
       expect(webglPaints()).toHaveLength(2);
       expect(lastWebgl().surface).toBe(surface);
-      expect(lastWebgl().sceneKey).toBe("v:1|100,20|z:1");
+      expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:1");
+
+      // Zoomed, by the box's centre: the zoom is about it.
+      render({ surface, lensX: 100, sourceZoom: 0.8 });
+      expect(lastWebgl().sceneKey).toBe("v:1|132,40|z:0.8");
+      // And a lens node goes by its corner, as ever.
+      render({ lensX: 100, sourceZoom: 0.8 });
+      expect(lastWebgl().sceneKey).toBe("v:1|100,20|z:0.8");
     });
 
     it("a node without one hands none on", () => {

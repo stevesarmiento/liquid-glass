@@ -365,7 +365,13 @@ export function GlassNode({
       source,
       // Lets the GPU path skip the source redraw + scene upload + blur when
       // the content is unchanged.
-      sceneKey: nodeSceneKey(sourceVersion, lensX, lensY, sourceZoom),
+      // A surface's scene does not depend on where the box is in it, unless it is zoomed (the
+      // zoom is about the box's centre): a press or a morph draws from the scene as it was.
+      sceneKey: !surfaceRef.current
+        ? nodeSceneKey(sourceVersion, lensX, lensY, sourceZoom)
+        : sourceZoom === 1
+          ? nodeSceneKey(sourceVersion, 0, 0, sourceZoom)
+          : nodeSceneKey(sourceVersion, lensX + lens.width / 2, lensY + lens.height / 2, sourceZoom),
       sourceZoom,
       surface: surfaceRef.current,
     };

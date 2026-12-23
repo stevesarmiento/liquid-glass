@@ -118,7 +118,9 @@ export interface GlassNodeOptions {
    * and a tint is `surface.tint` (`glassThumbTint`). The drawing reaches
    * past the box for the hairline and the shadow, and the frost reads the
    * scene around the box: give it a scene that is larger than the box by
-   * about 2.5 times the look's `frost`. Where glass cannot be drawn (reduced
+   * about 2.5 times the look's `frost`. The scene is taken not to depend on
+   * where the box is in it: a box that moves or grows (a press, a menu
+   * opening) is drawn again from the scene as it was. Where glass cannot be drawn (reduced
    * transparency, `disabled`), the node's surface element and `tint` stand
    * in. Ignored with `thumb`.
    */
@@ -523,9 +525,9 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
       lensX,
       lensY,
       source: drawSource,
-      // A thumb's scene does not depend on where the lens is, unless it is
-      // zoomed: the zoom is about the lens's centre.
-      sceneKey: thumb
+      // A thumb's scene, and a surface's, does not depend on where the lens
+      // is, unless it is zoomed: the zoom is about the lens's centre.
+      sceneKey: shaped
         ? sourceZoom === 1
           ? nodeSceneKey(sourceVersion, 0, 0, sourceZoom)
           : nodeSceneKey(sourceVersion, lensX + lens.width / 2, lensY + lens.height / 2, sourceZoom)
