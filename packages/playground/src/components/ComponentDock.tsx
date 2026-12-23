@@ -15,7 +15,7 @@ import {
   type ComponentVisibility,
   type PreviewBackground,
 } from "../playgroundConfig";
-import { forwardLensOptics } from "../playgroundUtils";
+import { forwardLensOptics, pickLensOptics } from "../playgroundUtils";
 
 interface ComponentDockProps {
   backgroundUrl: string;
@@ -35,7 +35,10 @@ interface ComponentDockProps {
   sliderValue: number;
   /** Global source zoom for previews (Global section; 1 = off). */
   sourceZoom: number;
-  switchLensOverrideEnabled: boolean;
+  /** The stage lens settings the person has moved: what the lens-look switch and slider take. */
+  movedLensKeys: ReadonlySet<keyof LensParams>;
+  /** The tint for the lens-look switch and slider: undefined until a tint control is moved. */
+  thumbTint: ComponentProps<typeof GlassSlider>["glassTint"];
   visibility: ComponentVisibility;
 }
 
@@ -60,7 +63,8 @@ export const ComponentDock = memo(function ComponentDock({
   renderer,
   sliderValue,
   sourceZoom,
-  switchLensOverrideEnabled,
+  movedLensKeys,
+  thumbTint,
   visibility,
 }: ComponentDockProps) {
   const visiblePreviewCount =
@@ -69,22 +73,14 @@ export const ComponentDock = memo(function ComponentDock({
     Number(visibility.button) +
     Number(visibility.dropdown) +
     Number(visibility.modal);
-  // Mirrors switchLens: per-tier preset geometry AND optics until the user
-  // touches a stage slider — then stage optics forward (preset geometry
-  // stays per tier so sm..xl remain distinguishable).
-  const sliderLens = useMemo<Partial<LensParams> | undefined>(
+  // The switch and the slider draw the lens look: their own look, per tier,
+  // with only the stage settings that were moved laid over it. Untouched,
+  // they are the look as it ships. (The stage's other numbers are sized for
+  // a 220 px lens; a thumb keeps its own fold cap until that is moved too.)
+  const thumbLens = useMemo<Partial<LensParams> | undefined>(
     () =>
-      switchLensOverrideEnabled
-        ? forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 })
-        : undefined,
-    [lens, switchLensOverrideEnabled],
-  );
-  const switchLens = useMemo<Partial<LensParams> | undefined>(
-    () =>
-      switchLensOverrideEnabled
-        ? forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 })
-        : undefined,
-    [lens, switchLensOverrideEnabled],
+      pickLensOptics(forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 }), movedLensKeys),
+    [lens, movedLensKeys],
   );
   const buttonLens = useMemo<Partial<LensParams>>(
     () => forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 }),
@@ -117,9 +113,9 @@ export const ComponentDock = memo(function ComponentDock({
                 defaultValue={sliderValue}
                 glassSourceZoom={sourceZoom}
                 engineMode={engineMode}
-                glassLens={sliderLens}
+                glassLens={thumbLens}
                 glassSurfaceBlur={0}
-                glassTint={glassTint}
+                glassTint={thumbTint}
                 max={100}
                 min={0}
                 renderer={renderer}
@@ -137,9 +133,9 @@ export const ComponentDock = memo(function ComponentDock({
           key={`switch-${previewBackground}`}
           engineMode={engineMode}
           sourceZoom={sourceZoom}
-          glassLens={switchLens}
+          glassLens={thumbLens}
           glassSurfaceBlur={0}
-          glassTint={glassTint}
+          glassTint={thumbTint}
           renderer={renderer}
         />
       )}

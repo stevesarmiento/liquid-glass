@@ -64,6 +64,31 @@ export function forwardLensOptics(
   return optics;
 }
 
+/**
+ * The forwarded optics the person has moved, for the lens-look switch and
+ * slider: those start from their own look, and take only what was changed on
+ * the stage (the stage's other numbers are sized for a lens many times a
+ * thumb's). Undefined when nothing was moved: the look as it ships.
+ */
+export function pickLensOptics(
+  optics: ForwardedLensOptics,
+  moved: ReadonlySet<keyof LensParams>,
+): ForwardedLensOptics | undefined {
+  const picked: ForwardedLensOptics = {};
+  let any = false;
+  for (const key of Object.keys(optics) as Array<keyof ForwardedLensOptics>) {
+    if (!moved.has(key)) continue;
+    picked[key] = optics[key];
+    any = true;
+  }
+  return any ? picked : undefined;
+}
+
+/** Every lens setting a stage preset stands for: all of them count as moved once one is picked. */
+export const ALL_LENS_KEYS: ReadonlySet<keyof LensParams> = new Set(
+  Object.keys(DEFAULT_LENS_PARAMS) as Array<keyof LensParams>,
+);
+
 export function formatValue(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(2);
 }

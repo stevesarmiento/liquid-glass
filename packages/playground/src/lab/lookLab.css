@@ -195,3 +195,20 @@
   text-transform: capitalize;
   box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
 }
+
+/* Eight choices: they wrap inside the panel. */
+.lookTints {
+  flex-wrap: wrap;
+  text-transform: capitalize;
+  border-radius: 14px;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+}
+
+.lookRow input[type="color"] {
+  width: 100%;
+  height: 22px;
+  padding: 0;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+}

@@ -1,3 +1,4 @@
+import type { GlassTintInput, GlassTintName } from "liquid-glass";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   GlassSlider,
@@ -20,10 +21,23 @@ import {
   withLookValue,
   type LookLabSettings,
 } from "./lookLabSettings";
+import {
+  LOOK_TINT_COLORS,
+  LOOK_TINT_CONTROLS,
+  LOOK_TINT_NAMES,
+  defaultLookLabTint,
+  formatLookLabTint,
+  lookLabTintProp,
+  parseLookLabTint,
+  withLookTintColor,
+  withLookTintValue,
+  type LookLabTint,
+} from "./lookLabTint";
 import "./lookLab.css";
 
 // "-2": the first lab stored numbers of another look under the same names.
 const STORAGE_KEY = "liquid-glass-look-lab-2";
+const TINT_STORAGE_KEY = "liquid-glass-look-lab-tint";
 
 type BackdropId = "painting" | "portrait" | "landscape" | "light" | "dark";
 
@@ -56,18 +70,28 @@ function readStored(): LookLabSettings {
   }
 }
 
+function readStoredTint(): LookLabTint {
+  try {
+    return parseLookLabTint(window.localStorage.getItem(TINT_STORAGE_KEY));
+  } catch {
+    return defaultLookLabTint();
+  }
+}
+
 function Column({
   title,
   note,
   looks,
   size,
   held,
+  tint,
 }: {
   title: string;
   note: string;
   looks: Record<GlassThumbKind, GlassThumbLookProp>;
   size: GlassComponentSize;
   held: boolean;
+  tint: GlassTintName | GlassTintInput | undefined;
 }) {
   const [checked, setChecked] = useState(true);
   const [value, setValue] = useState(58);
@@ -83,6 +107,7 @@ function Column({
           aria-label={`${title} switch`}
           checked={checked}
           fillColor="#34c759"
+          glassTint={tint}
           onCheckedChange={setChecked}
           size={size}
           thumbLook={looks.switch}
@@ -92,6 +117,7 @@ function Column({
         <GlassSlider
           active={held || undefined}
           aria-label={`${title} slider`}
+          glassTint={tint}
           onValueChange={setValue}
           size={size}
           thumbLook={looks.slider}
@@ -106,10 +132,12 @@ function Column({
  * Look lab: the classic thumb and the lens thumb side by side over the same
  * backdrop, with every number of the lens look on a slider. The numbers are
  * `GlassThumbLook` (liquid-glass); "Copy" gives the `thumbLook` to paste
- * into code, holding only what was moved.
+ * into code, holding only what was moved, and the `glassTint` when one is on.
+ * The tint goes to both columns.
  */
 export function LookLab() {
   const [settings, setSettings] = useState<LookLabSettings>(readStored);
+  const [tint, setTint] = useState<LookLabTint>(readStoredTint);
   const [kind, setKind] = useState<GlassThumbKind>("switch");
   const [backdrop, setBackdrop] = useState<BackdropId>("painting");
   const [size, setSize] = useState<GlassComponentSize>("lg");
@@ -124,9 +152,22 @@ export function LookLab() {
     }
   }, [settings]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TINT_STORAGE_KEY, JSON.stringify(tint));
+    } catch {
+      // Private mode: the tint just does not persist.
+    }
+  }, [tint]);
+
   // The look's defaults depend on the surface; the controls work that out the same way.
   const appearance: GlassThumbAppearance = backdrop === "dark" ? "dark" : "light";
-  const snippet = useMemo(() => formatLookSettings(settings[kind]), [kind, settings]);
+  const snippet = useMemo(
+    () => [formatLookSettings(settings[kind]), formatLookLabTint(tint)].filter(Boolean).join("\n"),
+    [kind, settings, tint],
+  );
+  // One object while the tint stands still: a new one each render would look like a new tint.
+  const tintProp = useMemo(() => lookLabTintProp(tint), [tint]);
   const changes = changedLookKeys(settings[kind]).length;
   const activeBackdrop = BACKDROPS.find((entry) => entry.id === backdrop) ?? BACKDROPS[0];
 
@@ -186,6 +227,7 @@ export function LookLab() {
             looks={CLASSIC}
             note="the look from before"
             size={size}
+            tint={tintProp}
             title="Classic"
           />
           <Column
@@ -194,6 +236,7 @@ export function LookLab() {
             looks={settings}
             note="the default, with the settings on the right"
             size={size}
+            tint={tintProp}
             title="Lens"
           />
         </div>
@@ -257,6 +300,81 @@ export function LookLab() {
             })}
           </fieldset>
         ))}
+        <fieldset>
+          <legend>Tint</legend>
+          <div className="lookPicker lookTints" role="radiogroup" aria-label="Tint">
+            <button
+              aria-checked={tint.mode === "none"}
+              className={tint.mode === "none" ? "active" : ""}
+              onClick={() => setTint((current) => ({ ...current, mode: "none" }))}
+              role="radio"
+              type="button"
+            >
+              None
+            </button>
+            {LOOK_TINT_NAMES.map((name) => {
+              const on = tint.mode === "preset" && tint.name === name;
+              return (
+                <button
+                  aria-checked={on}
+                  className={on ? "active" : ""}
+                  key={name}
+                  onClick={() => setTint((current) => ({ ...current, mode: "preset", name }))}
+                  role="radio"
+                  type="button"
+                >
+                  {name}
+                </button>
+              );
+            })}
+            <button
+              aria-checked={tint.mode === "custom"}
+              className={tint.mode === "custom" ? "active" : ""}
+              onClick={() => setTint((current) => ({ ...current, mode: "custom" }))}
+              role="radio"
+              type="button"
+            >
+              Custom
+            </button>
+          </div>
+          {tint.mode === "custom" ? (
+            <>
+              {LOOK_TINT_COLORS.map((color) => (
+                <label className="lookRow" key={color.key} title={color.hint}>
+                  <span>{color.label}</span>
+                  <input
+                    aria-label={color.label}
+                    onChange={(event) =>
+                      setTint((current) => withLookTintColor(current, color.key, event.target.value))
+                    }
+                    type="color"
+                    value={tint.custom[color.key]}
+                  />
+                  <output>{tint.custom[color.key]}</output>
+                </label>
+              ))}
+              {LOOK_TINT_CONTROLS.map((control) => (
+                <label className="lookRow" key={control.key} title={control.hint}>
+                  <span>{control.label}</span>
+                  <input
+                    aria-label={`Tint ${control.label.toLowerCase()}`}
+                    max={control.max}
+                    min={control.min}
+                    onChange={(event) =>
+                      setTint((current) =>
+                        withLookTintValue(current, control.key, Number(event.target.value)),
+                      )
+                    }
+                    step="any"
+                    type="range"
+                    value={tint.custom[control.key]}
+                  />
+                  <output>{shown(tint.custom[control.key])}</output>
+                </label>
+              ))}
+            </>
+          ) : null}
+        </fieldset>
         <footer>
           <pre>{snippet}</pre>
           <div className="lookActions">

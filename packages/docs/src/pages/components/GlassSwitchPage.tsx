@@ -27,9 +27,10 @@ const PROP_ROWS: PropRow[] = [
     description:
       "How the thumb looks. \"lens\": a white thumb that lifts into a clear lens while held and pinches what is under it, inside a dark hairline over a soft shadow. A settings object is that look with numbers replaced (tune them in the playground's look lab, #look). \"classic\" is the earlier look: a clear pill over a displacement map.",
   },
-  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Classic look only. Dynamic tint forwarded to the glass thumb node." },
-  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Classic look only. Frosted background blur in px for the glass thumb surface." },
-  { name: "engineMode", type: "LiquidGlassEngineMode", defaultValue: '"auto"', description: "Engine mode forwarded to liquid-glass." },
+  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Colours the glass while it is held: a fill, a coloured border, a glow inside, saturation of what shows through, and the shadow's colour and strength. A name (\"aqua\"), your own colours, or a resolved tint. The thumb at rest stays white." },
+  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Blurs what shows through the glass, in px. With the lens look, glassLens.blur and thumbLook.blur take precedence over it." },
+  { name: "materialDeformation", type: "boolean", defaultValue: "true", description: "Lets the glass stretch with its speed and when it is pulled past an end. false keeps its shape." },
+  { name: "engineMode", type: "LiquidGlassEngineMode", defaultValue: '"auto"', description: "Classic look only: the engine that builds its displacement map. The lens look has no map." },
   { name: "renderer", type: "GlassRendererMode", description: "Renderer mode forwarded to liquid-glass." },
 ];
 
@@ -132,8 +133,9 @@ export default function GlassSwitchPage() {
         <p>
           Press and hold a thumb. First the default (the lens look), then the same look with a few
           numbers changed, then the default with the library&apos;s own lens over it (more bend, splay
-          and colour separation, through glassLens), and last thumbLook=&quot;classic&quot;, the look
-          from before. The thumbs find the picture behind them and bend it.
+          and colour separation, through glassLens), then the default under a tint (glassTint), and
+          last thumbLook=&quot;classic&quot;, the look from before. The thumbs find the picture behind
+          them and bend it.
         </p>
         <LensScene>
           <GlassSwitch defaultChecked size="lg" />
@@ -147,6 +149,7 @@ export default function GlassSwitchPage() {
             glassLens={{ scaleX: 22, scaleY: 16, depth: 16, splay: 0.4, chroma: 2.5 }}
             size="lg"
           />
+          <GlassSwitch defaultChecked glassTint="aqua" size="lg" />
           <GlassSwitch defaultChecked size="lg" thumbLook="classic" />
         </LensScene>
       </div>
@@ -167,6 +170,10 @@ export default function GlassSwitchPage() {
 // The library's own lens over the look: more bend, splay, colour separation.
 // The same names and units as LensParams; all off until you set one.
 <GlassSwitch glassLens={{ scaleX: 22, scaleY: 16, depth: 16, splay: 0.4, chroma: 2.5 }} />
+
+// A tint over the held glass: a name, or your own colours.
+<GlassSwitch glassTint="aqua" />
+<GlassSwitch glassTint={{ color: "#1a88f8", opacity: 0.3, highlightOpacity: 0.35 }} />
 
 // The look from before:
 <GlassSwitch thumbLook="classic" />`}</CodeBlock>
