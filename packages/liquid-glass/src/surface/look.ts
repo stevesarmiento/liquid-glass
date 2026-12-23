@@ -362,6 +362,24 @@ export function resolveGlassSurfaceLook(
   return look;
 }
 
+/**
+ * A look between two: every number `t` of the way from `from` to `to`
+ * (0 is `from`, 1 is `to`, and nothing past either). For a surface that
+ * becomes another, such as a button that grows into a menu.
+ */
+export function mixGlassSurfaceLook(
+  from: GlassSurfaceLook,
+  to: GlassSurfaceLook,
+  t: number,
+): GlassSurfaceLook {
+  const amount = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 0;
+  if (amount === 0) return from;
+  if (amount === 1) return to;
+  const look = { ...from };
+  for (const key of GLASS_SURFACE_LOOK_KEYS) look[key] = from[key] + (to[key] - from[key]) * amount;
+  return look;
+}
+
 /** One draw of a surface: its look, how much of it is there, and the press light in it. */
 export interface GlassSurfaceDraw {
   look: GlassSurfaceLook;

@@ -23,12 +23,15 @@ top:
 
 So is a surface drawn as one body of glass (a button, a menu, a dialog): how
 it is drawn (the same shader's path for a lone body, in `thumb.frag.glsl`
-compiled with `SURFACE`), its materials' default numbers, and how a pressed
-surface moves (its press machine, press light, pull and stretch):
+compiled with `SURFACE`), its materials' default numbers, how a pressed
+surface moves (its press machine, press light, pull and stretch), and how a
+dialog and a menu arrive and leave (their springs and what each frame of them
+is):
 
 - `src/surface/look.ts`
 - `src/surface/shade.ts`
 - `src/surface/press.ts`
+- `src/surface/panel.ts`
 
 `@liquid-glass/design-system` ports the outline that library's stylesheet
 gives a switch's track and thumb (`src/lib/continuousCapsule.ts`), and

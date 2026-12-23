@@ -534,6 +534,16 @@ node.update({ surface: { look, light: frame.light } });
   pulled `body`, the `scale`, the `light` and whether it is still `moving`.
   `deformation: () => false` keeps it from being pulled; `lag: () => false`
   puts the pull on the pointer at once; `reducedMotion` leaves only the light.
+- `createGlassDialogMotion()` is how a dialog arrives and leaves: `aim(open)`,
+  `advance(dt)`, and `frame(width, height, radius)` for where the glass is
+  (it springs up from 0.88 of its size, a little below its place), how much
+  of it there is (`alpha`), how much scrim, and the scale, offset and blur
+  of its content.
+- `createGlassMenuMorph()` is a button that grows into a menu and back:
+  `frame({ button, panel, radius })` gives the body between the two boxes,
+  its corner radius (a drop until it is nearly open), how much of the
+  button's face is left, and the alpha, scale, offset and blur of the
+  menu's content. `mixGlassSurfaceLook(from, to, t)` is the look in between.
 - Without WebGL2 the same pixels are computed on the CPU.
 - Until the pass is built (the first surface on a page), and where glass
   cannot be drawn (`prefers-reduced-transparency`, `disabled`), the node's
@@ -542,9 +552,10 @@ node.update({ surface: { look, light: frame.light } });
 
 The drawing, the default numbers and the press are ported from
 [unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (MIT); see
-`THIRD_PARTY_NOTICES.md`. Two things differ from it: the hairline is weighed
-against the frosted scene rather than the sharp one, and frost is this
-library's own blur stage.
+`THIRD_PARTY_NOTICES.md`. Three things differ from it: the hairline is weighed
+against the frosted scene rather than the sharp one, frost is this library's
+own blur stage, and a menu is the button's own body grown, not a second body
+that melts out of it (this library draws one body per surface).
 
 ## Renderers
 

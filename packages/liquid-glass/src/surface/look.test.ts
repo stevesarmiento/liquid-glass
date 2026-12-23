@@ -8,6 +8,7 @@ import {
   SURFACE_CLEAR_PANEL_FROST,
   glassSurfaceLook,
   glassSurfaceOpticsFromLens,
+  mixGlassSurfaceLook,
   resolveGlassSurfaceLook,
   surfaceBleed,
   surfaceBlurRadiusPx,
@@ -603,6 +604,121 @@ describe("resolveGlassSurfaceLook", () => {
     expect(overrides).toEqual({ frost: 4 });
     expect(options).toEqual({ appearance: "dark", width: 90, height: 90 });
     expect(resolveGlassSurfaceLook(options, overrides)).toEqual({ ...glassSurfaceLook(options), frost: 4 });
+  });
+});
+
+describe("mixGlassSurfaceLook", () => {
+  /** A look with every number of it given by its place in the list. */
+  const lookOf = (value: (index: number) => number): GlassSurfaceLook => {
+    const look = glassSurfaceLook();
+    GLASS_SURFACE_LOOK_KEYS.forEach((key, index) => {
+      look[key] = value(index);
+    });
+    return look;
+  };
+  /** Two looks that differ in every number but one, some up and some down, each by its own amount. */
+  const from = lookOf((index) => index * 2 - 20);
+  const to = lookOf((index) => 100 - index * index);
+  const light = glassSurfaceLook({ width: 44, height: 44 });
+  const dark = glassSurfaceLook({ appearance: "dark", floating: true });
+
+  it.each([0, -0, -0.25, -40, Number.NEGATIVE_INFINITY])("is the first look itself at %s", (t) => {
+    expect(mixGlassSurfaceLook(from, to, t)).toBe(from);
+    expect(mixGlassSurfaceLook(light, dark, t)).toBe(light);
+  });
+
+  it.each([1, 1.0001, 1.5, 2, 40])("is the second look itself at %s", (t) => {
+    expect(mixGlassSurfaceLook(from, to, t)).toBe(to);
+    expect(mixGlassSurfaceLook(light, dark, t)).toBe(dark);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY])("takes %s as no way at all: the first look itself", (t) => {
+    expect(mixGlassSurfaceLook(from, to, t)).toBe(from);
+  });
+
+  it.each([0.25, 0.5, 0.75, 0.1, 0.999])(
+    "at %s is every number that far from the first to the second",
+    (t) => {
+      const look = mixGlassSurfaceLook(from, to, t);
+      expect(Object.keys(look).sort()).toEqual([...GLASS_SURFACE_LOOK_KEYS].sort());
+      GLASS_SURFACE_LOOK_KEYS.forEach((key, index) => {
+        const a = index * 2 - 20;
+        const b = 100 - index * index;
+        expect(look[key], key).toBeCloseTo(a + (b - a) * t, 9);
+      });
+    },
+  );
+
+  it("goes down as it goes up, and leaves alone what the two share", () => {
+    const quarter = mixGlassSurfaceLook(from, to, 0.25);
+    // The first number: a quarter of the way from -20 up to 100.
+    expect(quarter.smoothing).toBe(10);
+    // The last: a quarter of the way from 60 down to -1500.
+    expect(quarter.maxSlope).toBe(-330);
+    // The eleventh is 0 in both.
+    expect(from.curve).toBe(to.curve);
+    expect(quarter.curve).toBe(0);
+  });
+
+  it("halfway between a control on a light page and a panel on a dark one is half of each", () => {
+    const half = mixGlassSurfaceLook(light, dark, 0.5);
+    expect(half.frostGamma).toBeCloseTo(1.1, 12);
+    expect(half.lift).toBeCloseTo(74 / 255, 12);
+    expect(half.gain).toBeCloseTo(0.705, 12);
+    expect(half.curve).toBeCloseTo(0.24, 12);
+    expect(half.saturation).toBeCloseTo(1.18, 12);
+    expect(half.shine).toBeCloseTo(0.2365, 12);
+    expect(half.pressLight).toBeCloseTo(0.24, 12);
+    expect(half.hairline).toBeCloseTo(0.42, 12);
+    expect(half.hairlineCap).toBeCloseTo(0.15, 12);
+    // The shadow, from a control's (0.012, 7, 4.4) to a dark panel's (0.18, 8, 48).
+    expect(half.shadow).toBeCloseTo(0.096, 12);
+    expect(half.shadowY).toBeCloseTo(7.5, 12);
+    expect(half.shadowBlur).toBeCloseTo(26.2, 12);
+    // What the two share stays.
+    for (const key of ["smoothing", "frost", "bezel", "pull", "falloff", "depth", "splay"] as const) {
+      expect(half[key], key).toBe(light[key]);
+    }
+  });
+
+  it("is the same look from either end", () => {
+    for (const t of [0.2, 0.5, 0.9]) {
+      expectLook(mixGlassSurfaceLook(to, from, 1 - t), mixGlassSurfaceLook(from, to, t));
+      expectLook(mixGlassSurfaceLook(dark, light, 1 - t), mixGlassSurfaceLook(light, dark, t));
+    }
+  });
+
+  it("of a look and itself is that look", () => {
+    expect(mixGlassSurfaceLook(dark, dark, 0.3)).toEqual(dark);
+    expect(mixGlassSurfaceLook(from, from, 0.7)).toEqual(from);
+  });
+
+  it("is a look of its own anywhere between, however near an end", () => {
+    for (const t of [Number.MIN_VALUE, 1e-9, 0.5, 1 - 1e-9]) {
+      const look = mixGlassSurfaceLook(from, to, t);
+      expect(look).not.toBe(from);
+      expect(look).not.toBe(to);
+    }
+    // And all but that end.
+    const nearFirst = mixGlassSurfaceLook(from, to, 1e-9);
+    const nearSecond = mixGlassSurfaceLook(from, to, 1 - 1e-9);
+    for (const key of GLASS_SURFACE_LOOK_KEYS) {
+      expect(nearFirst[key], key).toBeCloseTo(from[key], 5);
+      expect(nearSecond[key], key).toBeCloseTo(to[key], 5);
+    }
+  });
+
+  it("changes neither look, and is the caller's to change", () => {
+    const first = { ...light };
+    const second = { ...dark };
+    const look = mixGlassSurfaceLook(first, second, 0.4);
+    expect(first).toEqual(light);
+    expect(second).toEqual(dark);
+    look.frost = 99;
+    look.shadow = 1;
+    expect(first).toEqual(light);
+    expect(second).toEqual(dark);
+    expect(mixGlassSurfaceLook(first, second, 0.4).frost).toBe(10);
   });
 });
 
