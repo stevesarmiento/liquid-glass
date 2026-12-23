@@ -105,7 +105,7 @@ function stubReducedMotion(): void {
 
 const PRESS_EFFECTS_SELECTOR = ".lg-glass-press-effects";
 
-describe("GlassDropdown", () => {
+describe("GlassDropdown, classic look", () => {
   let host: HTMLElement;
   let root: Root;
 
@@ -125,7 +125,7 @@ describe("GlassDropdown", () => {
 
   function render(props: Partial<GlassDropdownProps> = {}) {
     act(() => {
-      root.render(<GlassDropdown items={ITEMS} {...props} />);
+      root.render(<GlassDropdown items={ITEMS} surfaceLook="classic" {...props} />);
     });
   }
 

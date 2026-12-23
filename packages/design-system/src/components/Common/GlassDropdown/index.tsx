@@ -7,22 +7,32 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState
 } from "react";
 import {
+  GLASS_SURFACE_PRESS_MOTION,
   MERGED_ALPHA_DISTANCE_RANGE,
+  createGlassMenuMorph,
+  createGlassSurfacePressMachine,
   generateMergedDisplacementMap,
   getSharedGlassCompositor,
   getSharedLiquidGlassEngine,
   glassTicker,
   mergedMapKey,
+  mixGlassSurfaceLook,
   normalizeLensParams,
   parseCssColor,
   resolveGlassTint,
   type DisplacementMap,
   type GlassCompositorInstance,
+  type GlassMenuFrame,
+  type GlassMenuMorph,
+  type GlassPanelRect,
+  type GlassSurfaceLook,
+  type GlassSurfacePressFrame,
   type GlassTint,
   type LensParams,
   type MergedLensShape,
@@ -53,7 +63,122 @@ import {
 } from "./styles";
 import type { GlassDropdownItem, GlassDropdownPlacement, GlassDropdownProps } from "./types";
 import { computeCoverSlice, getCanvasBackgroundColor } from "../../../lib/canvas";
+import { useGlobalCssOnce } from "../../../lib/globalCss";
+import { safeReleasePointerCapture, safeSetPointerCapture } from "../../../lib/pointer";
+import {
+  createSurfaceStage,
+  surfaceFaceTransform,
+  surfaceGlassGlobalCss,
+  type SurfaceStage,
+  type SurfaceStageConfig
+} from "../../../lib/surfaceGlass";
+import { createThumbLensLoop } from "../../../lib/thumbLens";
 import useGlassTheme from "../../../hooks/useGlassTheme";
+
+/**
+ * The glass look (see `surfaceLook`): how far a bouncing menu can reach past
+ * where it comes to rest, px, and the press of a row, which gives a little
+ * and follows the pointer a few px (the reference's "row" press).
+ */
+const SURFACE_MENU_OVERSHOOT = 16;
+const SURFACE_ROW_PRESS_SCALE = 0.98;
+
+// useLayoutEffect warns during a server render; the stage needs the DOM anyway.
+const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+
+const setStyle = (element: HTMLElement, name: "opacity" | "transform" | "filter" | "clipPath", value: string) => {
+  if (element.style[name] !== value) element.style[name] = value;
+};
+
+/**
+ * Writes where the menu's content is, as the glass grows into the menu and
+ * back: faded, scaled about the middle of its top edge, blurred, and clipped
+ * to the glass. The clip is given in the content's own px, so it is the
+ * glass's box taken back through the transform written with it.
+ */
+function writeMenuContent(menu: HTMLElement, view: GlassMenuFrame, panel: GlassPanelRect, opening: boolean): void {
+  const { alpha, blur } = view.content;
+  const still =
+    Math.abs(view.content.scale - 1) < 0.0005 && Math.abs(view.content.x) < 0.05 && Math.abs(view.content.y) < 0.05;
+  const scale = still ? 1 : view.content.scale;
+  const x = still ? 0 : view.content.x;
+  const y = still ? 0 : view.content.y;
+  setStyle(menu, "transform", still ? "" : `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scale(${scale.toFixed(4)})`);
+  setStyle(menu, "opacity", alpha >= 0.999 ? "" : String(Math.round(alpha * 1000) / 1000));
+  setStyle(menu, "filter", blur > 0 ? `blur(${blur}px)` : "");
+  if (view.grown >= 0.998 && opening) {
+    setStyle(menu, "clipPath", "");
+    return;
+  }
+  const width = view.body.width / scale;
+  const height = view.body.height / scale;
+  const left = panel.width / 2 + (view.content.x - x - view.body.width / 2) / scale;
+  const top = (view.content.y - y) / scale;
+  const px = (value: number): string => `${value.toFixed(2)}px`;
+  setStyle(
+    menu,
+    "clipPath",
+    `inset(${px(top)} ${px(panel.width - left - width)} ${px(panel.height - top - height)} ${px(left)} round ${px(view.radius / scale)})`
+  );
+}
+
+/** The press of one row at a time: it gives a little and follows the pointer a few px. */
+function createRowPress() {
+  const machine = createGlassSurfacePressMachine({
+    scale: SURFACE_ROW_PRESS_SCALE,
+    pullLimit: GLASS_SURFACE_PRESS_MOTION.actionLimit,
+    reducedMotion: prefersReducedMotion
+  });
+  let row: HTMLElement | null = null;
+  let width = 0;
+  let height = 0;
+  let left = 0;
+  let top = 0;
+  let frame: GlassSurfacePressFrame | null = null;
+  const loop = createThumbLensLoop({
+    step(dt) {
+      frame = machine.advance(dt);
+      return frame.moving;
+    },
+    draw() {
+      if (!row || !frame) return;
+      setStyle(row, "transform", surfaceFaceTransform(frame.body, width, height));
+    }
+  });
+  const leave = () => {
+    if (row) setStyle(row, "transform", "");
+    row = null;
+  };
+  return {
+    press(element: HTMLElement, clientX: number, clientY: number) {
+      if (row !== element) leave();
+      row = element;
+      const rect = element.getBoundingClientRect();
+      width = element.offsetWidth;
+      height = element.offsetHeight;
+      left = rect.left;
+      top = rect.top;
+      machine.size(width, height);
+      machine.press();
+      machine.move({ x: clientX - left, y: clientY - top });
+      loop.wake();
+    },
+    move(clientX: number, clientY: number) {
+      if (!machine.pressed) return;
+      machine.move({ x: clientX - left, y: clientY - top });
+      loop.wake();
+    },
+    release() {
+      if (!machine.pressed) return;
+      machine.release();
+      loop.wake();
+    },
+    destroy() {
+      loop.stop();
+      leave();
+    }
+  };
+}
 
 /**
  * Region margin around the final trigger+menu bounds, in px. Equal to the
@@ -398,9 +523,15 @@ const GlassDropdown = ({
   open,
   placement = "bottom-start",
   pressHighlight = "natural",
+  surfaceLook,
   triggerSize = 48
 }: GlassDropdownProps) => {
+  useGlobalCssOnce("lgds-surface-glass", surfaceGlassGlobalCss);
   const theme = useGlassTheme();
+  // The glass look draws one body of glass in place of the goo, on the
+  // surface stage (see the "glass look" block below); everything about the
+  // goo is then inert, as it is when the goo cannot run.
+  const surfaceLooks = surfaceLook !== "classic";
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -423,7 +554,7 @@ const GlassDropdown = ({
   // static-draw effect repaints without remounting anything.
   const [gooVersion, setGooVersion] = useState(0);
 
-  const wantsGoo = Boolean(glassBackdrop);
+  const wantsGoo = Boolean(glassBackdrop) && !surfaceLooks;
   const gooActive = wantsGoo && !gooUnavailable;
 
   const resolvedTint = useMemo(() => resolveGlassTint(glassTint ?? "frost"), [glassTint]);
@@ -687,7 +818,8 @@ const GlassDropdown = ({
   // (0, 0) lands.
   const menuGrab = useGlassGrab(menuRef, {
     applyTransform: false,
-    enabled: materialDeformation,
+    // The glass look has no lens to deform: its rows are pressed instead.
+    enabled: materialDeformation && !surfaceLooks,
     maxPx: DROPDOWN_MENU_GRAB_MAX_PX,
     onDeflection: (dx, dy) => {
       const goo = gooRef.current!;
@@ -781,6 +913,13 @@ const GlassDropdown = ({
       engaged: false
     };
     menuGrabGestureRef.current = gesture;
+    // The glass look: the row under the pointer gives, and follows it a little.
+    const rowPress = surfaceLooks && materialDeformation ? rowPressRef.current : null;
+    const row =
+      rowPress && event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')
+        : null;
+    if (row) rowPress?.press(row, event.clientX, event.clientY);
 
     const samePointer = (e: PointerEvent) =>
       gesture.pointerId === null ||
@@ -788,6 +927,7 @@ const GlassDropdown = ({
       e.pointerId === gesture.pointerId;
     const handleMove = (e: PointerEvent) => {
       if (!samePointer(e) || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+      rowPress?.move(e.clientX, e.clientY);
       if (!gesture.engaged) {
         const travel = Math.hypot(e.clientX - gesture.originX, e.clientY - gesture.originY);
         if (travel <= DROPDOWN_MENU_GRAB_ENGAGE_PX) return;
@@ -801,6 +941,7 @@ const GlassDropdown = ({
     };
     const handleEnd = (e: PointerEvent) => {
       if (!samePointer(e)) return;
+      rowPress?.release();
       endMenuGrabGesture(true);
       // The suppression flag is consumed by the click that immediately
       // follows pointerup; clear it on the next task in case the release
@@ -972,6 +1113,157 @@ const GlassDropdown = ({
 
   useEffect(() => () => stopLoop(), [stopLoop]);
 
+  // ── The glass look ────────────────────────────────────────────────────
+  // One body of glass on the surface stage: the button's, which a morph
+  // (liquid-glass's port of the reference's menu motion) grows into the menu.
+  // All of it runs in the stage's frames and writes styles; React renders
+  // only when the menu opens or closes.
+  const stageRef = useRef<SurfaceStage | null>(null);
+  const morphRef = useRef<GlassMenuMorph | null>(null);
+  morphRef.current ??= createGlassMenuMorph();
+  const rowPressRef = useRef<ReturnType<typeof createRowPress> | null>(null);
+  /** The pointer whose press of the trigger is in progress. */
+  const triggerPointerRef = useRef<number | null>(null);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
+
+  const surfaceReach = layout
+    ? Math.max(
+        0,
+        -layout.menu.left,
+        -layout.menu.top,
+        layout.menu.left + layout.menu.width - triggerSize,
+        layout.menu.top + layout.menu.height - triggerSize
+      ) + SURFACE_MENU_OVERSHOOT
+    : 0;
+  const surfaceConfig: SurfaceStageConfig = {
+    look: surfaceLook === "classic" ? undefined : surfaceLook,
+    material: "regular",
+    floating: false,
+    color: null,
+    colorAmount: 1,
+    radius: triggerSize / 2,
+    // Only what the caller asks for: the default optics are the classic look's.
+    optics: glassLens,
+    surfaceBlur: undefined,
+    tint: glassTint,
+    standInTint: glassTint ?? "frost",
+    standInClassName: undefined,
+    backdrop: glassBackdrop,
+    renderer: "auto",
+    reach: surfaceReach,
+    scene: undefined,
+    presses: true,
+    // An open menu lies over its button.
+    enabled: !isOpen,
+    held: false
+  };
+  // By content, as the button's: the backdrop goes in by its image, and the text's colour too,
+  // which decides between light and dark glass.
+  const surfaceConfigKey = JSON.stringify([
+    { ...surfaceConfig, backdrop: undefined },
+    glassBackdrop?.image ?? null,
+    theme.component.buttonText
+  ]);
+  const surfaceConfigRef = useRef(surfaceConfig);
+  surfaceConfigRef.current = surfaceConfig;
+  /** The looks the glass goes between, for the config and the menu's size they were worked out for. */
+  const morphLooksRef = useRef<{ key: string; closed: GlassSurfaceLook; open: GlassSurfaceLook } | null>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    const root = rootRef.current;
+    if (!surfaceLooks || !root) return undefined;
+    const morph = morphRef.current!;
+    // The stage draws once while it is being made, before there is a stage to ask for a look.
+    let made: SurfaceStage | null = null;
+    const stage: SurfaceStage = createSurfaceStage(
+      {
+        host: root,
+        face: triggerIconParallaxRef.current,
+        motion: {
+          step: (dt) => morph.advance(dt),
+          shape(pressed, radius) {
+            const at = layoutRef.current;
+            const menu = menuRef.current;
+            if (!at || !menu) return null;
+            const panel = { x: at.menu.left, y: at.menu.top, width: at.menu.width, height: at.menu.height };
+            const view = morph.frame({ button: pressed, panel, radius: MENU_RADIUS });
+            writeMenuContent(menu, view, panel, morph.opening);
+            const icon = triggerIconParallaxRef.current;
+            if (icon) setStyle(icon, "opacity", view.face >= 0.999 ? "" : String(Math.round(view.face * 1000) / 1000));
+            // Still the button: the press has it.
+            if (view.grown <= 0) return null;
+            const key = `${panel.width}x${panel.height}|${pressed.width}x${pressed.height}`;
+            let looks = morphLooksRef.current;
+            if (made && (!looks || looks.key !== key)) {
+              const closed = made.look({ width: root.offsetWidth, height: root.offsetHeight, floating: false });
+              const open = made.look({ width: panel.width, height: panel.height, floating: true });
+              looks = closed && open ? { key, closed, open } : null;
+              morphLooksRef.current = looks;
+            }
+            return {
+              body: view.body,
+              radius: view.grown < 1e-4 ? radius : view.radius,
+              look: looks ? mixGlassSurfaceLook(looks.closed, looks.open, view.grown) : null
+            };
+          }
+        }
+      },
+      surfaceConfigRef.current
+    );
+    // (A menu that is open already is drawn again, with its looks, when the effect below aims it.)
+    made = stage;
+    stageRef.current = stage;
+    const rowPress = createRowPress();
+    rowPressRef.current = rowPress;
+    return () => {
+      stageRef.current = null;
+      rowPressRef.current = null;
+      triggerPointerRef.current = null;
+      morphLooksRef.current = null;
+      rowPress.destroy();
+      stage.destroy();
+      const menu = menuRef.current;
+      if (menu) for (const name of ["opacity", "transform", "filter", "clipPath"] as const) setStyle(menu, name, "");
+      const icon = triggerIconParallaxRef.current;
+      if (icon) setStyle(icon, "opacity", "");
+    };
+  }, [surfaceLooks]);
+
+  const surfaceConfiguredRef = useRef(surfaceConfigKey);
+  useIsomorphicLayoutEffect(() => {
+    if (surfaceConfiguredRef.current === surfaceConfigKey) return;
+    surfaceConfiguredRef.current = surfaceConfigKey;
+    morphLooksRef.current = null;
+    stageRef.current?.configure(surfaceConfigRef.current);
+  }, [surfaceConfigKey]);
+
+  // The first aim puts a menu that mounts open there at once.
+  const surfaceAimedRef = useRef(false);
+  useIsomorphicLayoutEffect(() => {
+    if (!surfaceLooks) {
+      surfaceAimedRef.current = false;
+      return;
+    }
+    morphRef.current!.aim(isOpen, !surfaceAimedRef.current || prefersReducedMotion());
+    surfaceAimedRef.current = true;
+    if (!isOpen) rowPressRef.current?.release();
+    stageRef.current?.wake();
+  }, [isOpen, surfaceLooks]);
+
+  // A menu that was measured after it was aimed is drawn where it now is.
+  useIsomorphicLayoutEffect(() => {
+    if (surfaceLooks && layout) stageRef.current?.wake();
+  }, [layout, surfaceLooks]);
+
+  const endTriggerPress = (pointerId: number) => {
+    if (triggerPointerRef.current !== pointerId) return;
+    triggerPointerRef.current = null;
+    const trigger = triggerRef.current;
+    if (trigger) safeReleasePointerCapture(trigger, pointerId);
+    stageRef.current?.release();
+  };
+
   const setOpen = useCallback(
     (next: boolean) => {
       if (!isControlled) setInternalOpen(next);
@@ -1031,7 +1323,8 @@ const GlassDropdown = ({
   };
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    press.handlers.onKeyDown(event);
+    if (!surfaceLooks) press.handlers.onKeyDown(event);
+    else if (!event.repeat && isGlassActivationKey(event.key)) stageRef.current?.press();
     if (event.key === "ArrowDown" || (!isOpen && isGlassActivationKey(event.key))) {
       event.preventDefault();
       if (isOpen) {
@@ -1109,6 +1402,8 @@ const GlassDropdown = ({
   const menuLayoutStyle: CSSProperties = layout
     ? { left: layout.menu.left, top: layout.menu.top, width: layout.menu.width }
     : { left: 0, top: gap, width: menuWidth };
+  // The glass look scales the menu's content about the middle of its top edge.
+  if (surfaceLooks) menuLayoutStyle.transformOrigin = "50% 0%";
 
   return (
     <DropdownRoot
@@ -1126,7 +1421,9 @@ const GlassDropdown = ({
           "--lgds-dropdown-tint-bg": resolvedTint.background,
           "--lgds-dropdown-tint-border": resolvedTint.border,
           "--lgds-dropdown-tint-shadow": resolvedTint.shadow,
-          "--lgds-dropdown-saturation": resolvedTint.saturation
+          "--lgds-dropdown-saturation": resolvedTint.saturation,
+          // The glass look reads its text's colour here, to be light glass or dark.
+          ...(surfaceLooks ? { color: "var(--lgds-dropdown-text)" } : null)
         } as CSSProperties
       }
     >
@@ -1143,24 +1440,45 @@ const GlassDropdown = ({
         />
       )}
       <TriggerButton
-        $fallback={!gooActive}
+        $fallback={!gooActive && !surfaceLooks}
         aria-controls={menuId}
         aria-expanded={isOpen}
         aria-haspopup="menu"
         aria-label={label}
-        onBlur={press.handlers.onBlur}
+        data-lgds-dropdown-look={surfaceLooks ? "glass" : undefined}
+        onBlur={(event) => {
+          if (!surfaceLooks) press.handlers.onBlur(event);
+          else if (triggerPointerRef.current === null) stageRef.current?.release();
+        }}
         onClick={handleTriggerClick}
         onKeyDown={handleTriggerKeyDown}
-        onKeyUp={press.handlers.onKeyUp}
+        onKeyUp={(event) => {
+          if (!surfaceLooks) press.handlers.onKeyUp(event);
+          else if (isGlassActivationKey(event.key) && triggerPointerRef.current === null) {
+            stageRef.current?.release();
+          }
+        }}
         onLostPointerCapture={(event) => {
+          if (surfaceLooks) return endTriggerPress(event.pointerId);
           press.handlers.onLostPointerCapture(event);
           triggerGrab.handlers.onLostPointerCapture(event);
         }}
         onPointerCancel={(event) => {
+          if (surfaceLooks) return endTriggerPress(event.pointerId);
           press.handlers.onPointerCancel(event);
           triggerGrab.handlers.onPointerCancel(event);
         }}
         onPointerDown={(event) => {
+          if (surfaceLooks) {
+            const stage = stageRef.current;
+            if (!stage || event.button !== 0 || isOpen) return;
+            triggerPointerRef.current = event.pointerId;
+            // The glass follows the pointer past the button's edge: keep its moves coming here.
+            safeSetPointerCapture(event.currentTarget, event.pointerId);
+            stage.press();
+            stage.move(event.clientX, event.clientY);
+            return;
+          }
           press.handlers.onPointerDown(event);
           // The grab anchors at the press origin; the trigger never moves, so
           // engaging it costs nothing until the pointer actually drags.
@@ -1170,9 +1488,16 @@ const GlassDropdown = ({
           // Press illumination is uniform (no pointer-anchored light — a
           // cursor-following glow reads as hover), so plain pointer movement
           // never redraws chrome; the grab spring drives its own frames.
+          if (surfaceLooks) {
+            if (triggerPointerRef.current === event.pointerId) {
+              stageRef.current?.move(event.clientX, event.clientY);
+            }
+            return;
+          }
           triggerGrab.handlers.onPointerMove(event);
         }}
         onPointerUp={(event) => {
+          if (surfaceLooks) return endTriggerPress(event.pointerId);
           press.handlers.onPointerUp(event);
           triggerGrab.handlers.onPointerUp(event);
         }}
@@ -1185,10 +1510,15 @@ const GlassDropdown = ({
             with the glass. */}
         <TriggerIcon
           aria-hidden="true"
-          style={{
-            opacity: menuVisible ? 0 : 1,
-            transform: `scale(${1 - (1 - DROPDOWN_PRESS_ICON_SCALE) * pressProgress})`
-          }}
+          style={
+            // The glass look moves and fades the icon from its frames, on the span inside.
+            surfaceLooks
+              ? undefined
+              : {
+                  opacity: menuVisible ? 0 : 1,
+                  transform: `scale(${1 - (1 - DROPDOWN_PRESS_ICON_SCALE) * pressProgress})`
+                }
+          }
         >
           {/* Grab parallax rides its own nested span: the press scale owns
               TriggerIcon's inline transform, and the spring writes here per
@@ -1202,10 +1532,11 @@ const GlassDropdown = ({
           open/close effect and the rAF loop own the attribute imperatively
           (item stagger is pure CSS keyed off it — no per-frame JS). */}
       <Menu
-        $fallback={!gooActive}
+        $fallback={!gooActive && !surfaceLooks}
         $interactive={isOpen}
         $visible={menuVisible}
         aria-label={label}
+        data-look={surfaceLooks ? "glass" : undefined}
         data-open="false"
         id={menuId}
         onKeyDown={handleMenuKeyDown}
