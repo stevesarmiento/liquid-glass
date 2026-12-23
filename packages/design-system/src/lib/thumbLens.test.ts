@@ -776,6 +776,18 @@ describe("createThumbLens", () => {
     expect(lens.element.style.visibility).toBe("");
   });
 
+  it("draws the scene as it is unless it is told to zoom it", () => {
+    const lens = createThumbLens("switch", drawSource);
+    lens.show(thumb, lifted, look, scene);
+    expect(last(updates()).sourceZoom).toBe(1);
+    lens.show(thumb, lifted, look, { ...scene, zoom: 0.8 });
+    expect(last(updates()).sourceZoom).toBe(0.8);
+    lens.show(thumb, lifted, look, { ...scene, zoom: 1.25 });
+    expect(last(updates()).sourceZoom).toBe(1.25);
+    lens.show(thumb, lifted, look, { ...scene, zoom: undefined });
+    expect(last(updates()).sourceZoom).toBe(1);
+  });
+
   it("draws nothing over a scene with no size", () => {
     const lens = createThumbLens("switch", drawSource);
     expect(lens.show(thumb, lifted, look, { ...scene, width: 0 }).faceOpacity).toBe(1);
@@ -804,6 +816,7 @@ describe("createThumbLens", () => {
       sourceWidth: 68 + 80,
       sourceHeight: 36 + 80,
       sourceVersion: "v1",
+      sourceZoom: 1,
       thumb: { kind: "switch", lift: 0.5, alpha: 0.5, look },
     });
   });

@@ -137,6 +137,8 @@ export interface ThumbLensScene {
   pad: number;
   /** Changes whenever the scene would draw something else. */
   version: string;
+  /** How much the scene is enlarged about the lens's centre. 1 (not at all) when left out. */
+  zoom?: number;
 }
 
 export interface ThumbLensShown {
@@ -241,6 +243,7 @@ export function createThumbLens(
         sourceWidth: scene.width + scene.pad * 2,
         sourceHeight: scene.height + scene.pad * 2,
         sourceVersion: scene.version,
+        sourceZoom: scene.zoom ?? 1,
         thumb: { kind, lift: frame.progress, alpha: frame.progress, look },
       });
       // Draw in this frame, with the styles written around this call.

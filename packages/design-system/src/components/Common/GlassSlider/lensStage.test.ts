@@ -75,6 +75,8 @@ const CONFIG: SliderLensConfig = {
   trackColor: "rgb(120, 120, 128)",
   fillColor: "rgb(0, 122, 255)",
   look: undefined,
+  optics: undefined,
+  sourceZoom: 1,
   backdrop: undefined,
   renderer: "auto",
 };
@@ -1144,6 +1146,86 @@ describe("configure, while the thumb is held up", () => {
     s.stage.configure({ ...CONFIG, look: { growX: 0, growY: 0 } });
     expect(last(updates()).thumb!.look).toEqual({ ...glassThumbLook("slider", "light"), growX: 0, growY: 0 });
     expect(box(s.face).width).toBeCloseTo(40, 2);
+    settle();
+  });
+});
+
+describe("the control's own lens settings", () => {
+  const optics = { scaleX: 14, scaleY: 9, chroma: 2, glow: 0.4, blur: 1.5, splay: 0.5 };
+
+  it("draws the default look when it is given none", () => {
+    const s = setup({ fraction: 0.5 });
+    s.stage.hold(true, clock);
+    settle();
+    expect(last(updates()).thumb!.look).toEqual(glassThumbLook("slider", "light"));
+    expect(last(updates()).sourceZoom).toBe(1);
+  });
+
+  it("lays them over the look the lens is drawn with", () => {
+    const s = setup({ fraction: 0.5, config: { optics: { ...optics, width: 44, height: 30 } } });
+    s.stage.hold(true, clock);
+    settle();
+    expect(last(updates()).thumb!.look).toEqual({ ...glassThumbLook("slider", "light"), ...optics });
+  });
+
+  it("keeps them on the look of a dark surface", () => {
+    const s = setup({ fraction: 0.5, config: { optics } });
+    (s.control.parentElement as HTMLElement).style.backgroundColor = "rgb(10, 10, 10)";
+    s.stage.hold(true, clock);
+    settle();
+    expect(last(updates()).thumb!.look).toEqual({ ...glassThumbLook("slider", "dark"), ...optics });
+  });
+
+  it("puts the numbers of a settings object over them", () => {
+    const s = setup({ fraction: 0.5, config: { optics, look: { chroma: 0.25, veil: 0.4 } } });
+    s.stage.hold(true, clock);
+    settle();
+    expect(last(updates()).thumb!.look).toEqual({
+      ...glassThumbLook("slider", "light"),
+      ...optics,
+      chroma: 0.25,
+      veil: 0.4,
+    });
+  });
+
+  it("does not change how far the lens grows, or how much scene is drawn around it", () => {
+    const plain = setup({ fraction: 0.5 });
+    plain.stage.hold(true, clock);
+    settle();
+    const before = last(updates());
+    const s = setup({ fraction: 0.5, config: { optics } });
+    s.stage.hold(true, clock);
+    settle();
+    const after = last(updates());
+    expect(after.lens).toEqual(before.lens);
+    expect([after.sourceWidth, after.sourceHeight, after.lensX, after.lensY]).toEqual([
+      before.sourceWidth,
+      before.sourceHeight,
+      before.lensX,
+      before.lensY,
+    ]);
+  });
+
+  it("draws new ones at once, before any frame, and goes back to the default without them", () => {
+    const s = setup({ fraction: 0.5 });
+    s.stage.hold(true, clock);
+    settle();
+    const before = updates().length;
+    s.stage.configure({ ...CONFIG, optics: { chroma: 3 } });
+    expect(updates().length).toBeGreaterThan(before);
+    expect(last(updates()).thumb!.look).toEqual({ ...glassThumbLook("slider", "light"), chroma: 3 });
+    s.stage.configure({ ...CONFIG });
+    expect(last(updates()).thumb!.look).toEqual(glassThumbLook("slider", "light"));
+    settle();
+  });
+
+  it("zooms the scene behind the lens as it is told", () => {
+    const s = setup({ fraction: 0.5, config: { sourceZoom: 0.8 } });
+    s.stage.hold(true, clock);
+    settle();
+    expect(last(updates()).sourceZoom).toBe(0.8);
+    s.stage.configure({ ...CONFIG, sourceZoom: 1.3 });
+    expect(last(updates()).sourceZoom).toBe(1.3);
     settle();
   });
 });

@@ -55,10 +55,15 @@ export interface GlassSwitchProps extends Omit<
    * `GlassThumbLookOptions`). "classic" is the look from before: a clear
    * pill over a displacement map.
    *
-   * With the lens look, `glassLens` only gives the resting thumb's `width`
-   * and `height`, and `glassSourceZoom`, `glassSurfaceBlur`, `glassTint`,
-   * `materialDeformation` and `engineMode` do nothing: they tune the
-   * classic look.
+   * With the lens look, `glassLens` gives the resting thumb's `width` and
+   * `height`, and its optics go over the look as the library's own lens:
+   * `scaleX`, `scaleY`, `depth`, `dome`, `splay`, `maxSlope`, `chroma`,
+   * `glow`, `edge` (with `glowSpread`, `glowExponent`, `edgeExponent`,
+   * `specularRotation`) and `blur`. None of them is set by default, so the
+   * look is unchanged until you give one; the same numbers in a `thumbLook`
+   * settings object win. `glassSourceZoom` applies too. `glassSurfaceBlur`,
+   * `glassTint`, `materialDeformation` and `engineMode` do nothing: they
+   * tune the classic look.
    */
   thumbLook?: GlassThumbLookProp;
   /** Color used for the switch fill when checked. */

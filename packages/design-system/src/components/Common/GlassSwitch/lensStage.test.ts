@@ -79,6 +79,8 @@ const CONFIG: SwitchLensConfig = {
   trackColor: "rgb(120, 120, 128)",
   fillColor: "rgb(52, 199, 89)",
   look: undefined,
+  optics: undefined,
+  sourceZoom: 1,
   backdrop: undefined,
   renderer: "auto",
 };
@@ -977,6 +979,78 @@ describe("configure, while the thumb is held up", () => {
     (s.control.parentElement as HTMLElement).style.backgroundColor = "rgb(10, 10, 10)";
     s.stage.configure({ ...CONFIG });
     expect(last(updates()).thumb!.look).toEqual(glassThumbLook("switch", "dark"));
+    settle();
+  });
+});
+
+describe("the control's own lens settings", () => {
+  const optics = { scaleX: 14, scaleY: 9, chroma: 2, glow: 0.4, blur: 1.5, splay: 0.5 };
+
+  it("draws the default look when it is given none", () => {
+    const s = setup();
+    lift(s);
+    expect(last(updates()).thumb!.look).toEqual(glassThumbLook("switch", "light"));
+    expect(last(updates()).sourceZoom).toBe(1);
+  });
+
+  it("lays them over the look the lens is drawn with", () => {
+    const s = setup({ config: { optics: { ...optics, width: 44, height: 30 } } });
+    lift(s);
+    expect(last(updates()).thumb!.look).toEqual({ ...glassThumbLook("switch", "light"), ...optics });
+  });
+
+  it("keeps them on the look of a dark surface", () => {
+    const s = setup({ config: { optics } });
+    (s.control.parentElement as HTMLElement).style.backgroundColor = "rgb(10, 10, 10)";
+    lift(s);
+    expect(last(updates()).thumb!.look).toEqual({ ...glassThumbLook("switch", "dark"), ...optics });
+  });
+
+  it("puts the numbers of a settings object over them", () => {
+    const s = setup({ config: { optics, look: { chroma: 0.25, veil: 0.4 } } });
+    lift(s);
+    expect(last(updates()).thumb!.look).toEqual({
+      ...glassThumbLook("switch", "light"),
+      ...optics,
+      chroma: 0.25,
+      veil: 0.4,
+    });
+  });
+
+  it("does not change how far the lens grows, or how much scene is drawn around it", () => {
+    const plain = setup();
+    lift(plain);
+    const before = last(updates());
+    const s = setup({ config: { optics } });
+    lift(s);
+    const after = last(updates());
+    expect(after.lens).toEqual(before.lens);
+    expect([after.sourceWidth, after.sourceHeight, after.lensX, after.lensY]).toEqual([
+      before.sourceWidth,
+      before.sourceHeight,
+      before.lensX,
+      before.lensY,
+    ]);
+  });
+
+  it("draws new ones at once, before any frame, and goes back to the default without them", () => {
+    const s = setup();
+    lift(s);
+    const before = updates().length;
+    s.stage.configure({ ...CONFIG, optics: { chroma: 3 } });
+    expect(updates().length).toBeGreaterThan(before);
+    expect(last(updates()).thumb!.look).toEqual({ ...glassThumbLook("switch", "light"), chroma: 3 });
+    s.stage.configure({ ...CONFIG });
+    expect(last(updates()).thumb!.look).toEqual(glassThumbLook("switch", "light"));
+    settle();
+  });
+
+  it("zooms the scene behind the lens as it is told", () => {
+    const s = setup({ config: { sourceZoom: 0.8 } });
+    lift(s);
+    expect(last(updates()).sourceZoom).toBe(0.8);
+    s.stage.configure({ ...CONFIG, sourceZoom: 1.3 });
+    expect(last(updates()).sourceZoom).toBe(1.3);
     settle();
   });
 });

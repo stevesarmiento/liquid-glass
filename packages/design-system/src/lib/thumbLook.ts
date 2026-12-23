@@ -1,14 +1,18 @@
 import {
+  glassThumbOpticsFromLens,
   parseCssColor,
   resolveGlassThumbLook,
   type GlassThumbAppearance,
   type GlassThumbKind,
   type GlassThumbLook,
+  type LensParams,
 } from "liquid-glass";
 
 /**
  * The lens look with some of its numbers replaced. Every number is listed
  * on `GlassThumbLook` (liquid-glass); what is left out keeps its default.
+ * That includes the library's own lens over the look (`scaleX`, `scaleY`,
+ * `depth`, `splay`, `chroma`, `glow`, `edge`, `blur`, ...), off by default.
  */
 export interface GlassThumbLookOptions extends Partial<GlassThumbLook> {
   /**
@@ -35,16 +39,27 @@ export type GlassThumbLookProp = "classic" | "lens" | GlassThumbLookOptions;
 /**
  * Every number of the look a prop stands for, on a surface of the given
  * appearance. Null for the classic look, which has none.
+ *
+ * `lens` is the control's `glassLens`: the settings it shares with a look
+ * (displacement, chroma, glow, edge, blur and their shape) go over the
+ * defaults, and under the numbers a settings object gives itself.
  */
 export function resolveThumbLook(
   look: GlassThumbLookProp | undefined,
   kind: GlassThumbKind,
   surface: GlassThumbAppearance = "light",
+  lens?: Partial<LensParams> | null,
 ): GlassThumbLook | null {
   if (look === "classic") return null;
-  if (look === undefined || look === "lens") return resolveGlassThumbLook(kind, surface);
+  const optics = glassThumbOpticsFromLens(lens);
+  if (look === undefined || look === "lens") return resolveGlassThumbLook(kind, surface, optics);
   const { appearance, ...overrides } = look;
-  return resolveGlassThumbLook(kind, appearance ?? surface, overrides);
+  // A number the settings leave out, or give as something that is not one, keeps the lens's.
+  const given: Partial<GlassThumbLook> = { ...optics };
+  for (const [key, value] of Object.entries(overrides)) {
+    if (typeof value === "number" && Number.isFinite(value)) given[key as keyof GlassThumbLook] = value;
+  }
+  return resolveGlassThumbLook(kind, appearance ?? surface, given);
 }
 
 const linear = (channel: number): number =>

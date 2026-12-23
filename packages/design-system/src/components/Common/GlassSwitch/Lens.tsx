@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { warmGlassThumb } from "liquid-glass";
+import { glassThumbOpticsFromLens, warmGlassThumb } from "liquid-glass";
 
 import { LensControl, LensFace, LensFacePaint, LensFill, LensTrack } from "./lensStyles";
 import { createSwitchLensStage, type SwitchLensConfig, type SwitchLensStage } from "./lensStage";
@@ -48,6 +48,7 @@ const GlassSwitchLens = ({
   disabled = false,
   fillColor,
   glassLens,
+  glassSourceZoom,
   id,
   label,
   onBlur,
@@ -69,7 +70,6 @@ const GlassSwitchLens = ({
   trackHeight,
   // The classic look's own tuning: no meaning here, and not for the input.
   engineMode: _engineMode,
-  glassSourceZoom: _glassSourceZoom,
   glassSurfaceBlur: _glassSurfaceBlur,
   glassTint: _glassTint,
   materialDeformation: _materialDeformation,
@@ -121,6 +121,8 @@ const GlassSwitchLens = ({
     trackColor: resolvedTrackColor,
     fillColor: resolvedFillColor,
     look: thumbLook,
+    optics: glassThumbOpticsFromLens(glassLens),
+    sourceZoom: glassSourceZoom ?? 1,
     backdrop: glassBackdrop,
     // The DOM-clone path has no thumb pass: it draws like "auto".
     renderer: renderer === "canvas" || renderer === "webgl" ? renderer : "auto",

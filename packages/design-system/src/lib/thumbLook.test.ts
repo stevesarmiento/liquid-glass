@@ -63,6 +63,101 @@ describe("resolveThumbLook", () => {
     expect(settings).toEqual({ veil: Number.NaN, shine: Infinity, sheen: 0.2 });
   });
 
+  describe("with the control's glassLens", () => {
+    const lens = {
+      width: 44,
+      height: 30,
+      radius: 9,
+      mapSize: 64,
+      scaleX: 14,
+      scaleY: 9,
+      chroma: 2,
+      glow: 0.4,
+      edge: 0.2,
+      blur: 1.5,
+      depth: 18,
+      dome: 40,
+      splay: 0.5,
+      glowSpread: 0.3,
+      glowExponent: 2,
+      edgeExponent: 0.9,
+      specularRotation: 110,
+      maxSlope: 3,
+    };
+    const optics = {
+      scaleX: 14,
+      scaleY: 9,
+      chroma: 2,
+      glow: 0.4,
+      edge: 0.2,
+      blur: 1.5,
+      depth: 18,
+      dome: 40,
+      splay: 0.5,
+      glowSpread: 0.3,
+      glowExponent: 2,
+      edgeExponent: 0.9,
+      specularRotation: 110,
+      maxSlope: 3,
+    };
+
+    it.each([[undefined], ["lens" as const], [{}]])(
+      "lays the lens's optics over the default look for thumbLook=%j, and nothing else of the lens",
+      (look) => {
+        for (const kind of ["switch", "slider"] as const) {
+          for (const surface of ["light", "dark"] as const) {
+            const resolved = resolveThumbLook(look, kind, surface, lens)!;
+            expect(resolved).toEqual({ ...glassThumbLook(kind, surface), ...optics });
+            expect(Object.keys(resolved).sort()).toEqual([...GLASS_THUMB_LOOK_KEYS].sort());
+          }
+        }
+      },
+    );
+
+    it("takes only what the lens says", () => {
+      expect(resolveThumbLook("lens", "switch", "light", { chroma: 3 })).toEqual({
+        ...glassThumbLook("switch", "light"),
+        chroma: 3,
+      });
+      for (const none of [undefined, null, {}, { width: 40, height: 20 }]) {
+        expect(resolveThumbLook("lens", "slider", "dark", none)).toEqual(glassThumbLook("slider", "dark"));
+      }
+    });
+
+    it("puts the settings object's own numbers over the lens's", () => {
+      const look = resolveThumbLook({ chroma: 0.5, veil: 0.3 }, "switch", "light", { chroma: 3, scaleX: 12 });
+      expect(look).toEqual({ ...glassThumbLook("switch", "light"), chroma: 0.5, veil: 0.3, scaleX: 12 });
+    });
+
+    it("keeps the lens's number where the settings give something that is not one", () => {
+      const settings = { chroma: Number.NaN, scaleX: undefined, glow: Infinity };
+      const look = resolveThumbLook(settings, "slider", "light", { chroma: 3, scaleX: 12, glow: 0.7 });
+      expect(look).toEqual({ ...glassThumbLook("slider", "light"), chroma: 3, scaleX: 12, glow: 0.7 });
+    });
+
+    it("ignores a lens value that is not a number", () => {
+      const look = resolveThumbLook("lens", "switch", "light", { chroma: Number.NaN, scaleY: 7 });
+      expect(look).toEqual({ ...glassThumbLook("switch", "light"), scaleY: 7 });
+    });
+
+    it("starts from the appearance the settings name", () => {
+      const look = resolveThumbLook({ appearance: "dark" }, "switch", "light", { edge: 1 });
+      expect(look).toEqual({ ...glassThumbLook("switch", "dark"), edge: 1 });
+    });
+
+    it("has no numbers for the classic look, whatever the lens", () => {
+      expect(resolveThumbLook("classic", "switch", "light", lens)).toBeNull();
+    });
+
+    it("leaves the lens and the settings as they were given", () => {
+      const given = { chroma: 3 };
+      const settings = { veil: 0.2 };
+      resolveThumbLook(settings, "switch", "light", given);
+      expect(given).toEqual({ chroma: 3 });
+      expect(settings).toEqual({ veil: 0.2 });
+    });
+  });
+
   it("gives a fresh object every time", () => {
     const first = resolveThumbLook("lens", "switch")!;
     first.veil = 0.9;

@@ -1015,7 +1015,6 @@ describe("GlassSwitch, lens look", () => {
   describe("props that belong to the classic look", () => {
     const classicOnly = {
       engineMode: "ts",
-      glassSourceZoom: 1.2,
       glassSurfaceBlur: 4,
       glassTint: "blue",
       materialDeformation: false,

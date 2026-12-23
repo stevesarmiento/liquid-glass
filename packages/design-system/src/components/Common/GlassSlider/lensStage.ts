@@ -10,6 +10,7 @@ import {
   createGlassThumbSliderMachine,
   type GlassCanvasSource,
   type GlassThumbLook,
+  type LensParams,
   type GlassThumbSliderFrame,
 } from "liquid-glass";
 
@@ -40,6 +41,10 @@ export interface SliderLensConfig {
   trackColor: string;
   fillColor: string;
   look: GlassThumbLookProp | undefined;
+  /** The control's `glassLens`: what it says about displacement, chroma, light and blur goes into the look. */
+  optics: Partial<LensParams> | undefined;
+  /** How much the scene behind the lens is enlarged about it. 1: not at all. */
+  sourceZoom: number;
   backdrop: GlassBackdrop | undefined;
   renderer: "auto" | "canvas" | "webgl";
 }
@@ -104,7 +109,12 @@ export function createSliderLensStage(
   let held = false;
 
   let surface: ThumbSurface = { background: "#ffffff", backdrop: undefined };
-  let look: GlassThumbLook = resolveThumbLook(config.look, "slider") as GlassThumbLook;
+  let look: GlassThumbLook = resolveThumbLook(
+    config.look,
+    "slider",
+    "light",
+    config.optics,
+  ) as GlassThumbLook;
   let slice: ThumbBackdropSlice | null = null;
   let stopWaiting: () => void = () => undefined;
 
@@ -178,7 +188,12 @@ export function createSliderLensStage(
   /** Reads what is behind the slider, and with it which look to draw. */
   const sample = (): void => {
     surface = readThumbSurface(control, config.backdrop);
-    look = resolveThumbLook(config.look, "slider", surfaceAppearance(surface.background)) as GlassThumbLook;
+    look = resolveThumbLook(
+      config.look,
+      "slider",
+      surfaceAppearance(surface.background),
+      config.optics,
+    ) as GlassThumbLook;
     stopWaiting();
     stopWaiting = whenBackdropReady(surface.backdrop, () => loop.wake());
   };
@@ -220,6 +235,7 @@ export function createSliderLensStage(
           rtl,
           backdropSliceKey(slice),
         ].join("|"),
+        zoom: config.sourceZoom,
       },
     );
     placeBox(face, shown.box);
