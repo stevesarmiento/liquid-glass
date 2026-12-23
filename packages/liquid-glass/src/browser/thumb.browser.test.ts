@@ -15,6 +15,7 @@ import {
   type GlassThumbAppearance,
   type GlassThumbKind,
   type GlassThumbLens,
+  type GlassThumbLook,
 } from "../thumb/look";
 import { makeScene } from "./fixtures";
 import { readCanvas, type PixelGrid } from "./pixels";
@@ -45,6 +46,10 @@ interface Case {
   top: number;
   width: number;
   height: number;
+  /** Settings laid over the default look. */
+  look?: Partial<GlassThumbLook>;
+  /** What the look is for, in a test's name. */
+  name?: string;
 }
 
 const SCENE_WIDTH = 160;
@@ -55,9 +60,10 @@ function makeInput(c: Case, scene: HTMLCanvasElement): { input: WebglGlassDrawIn
     kind: c.kind,
     lift: c.lift,
     alpha: c.alpha,
-    look: glassThumbLook(c.kind, c.appearance),
+    look: { ...glassThumbLook(c.kind, c.appearance), ...c.look },
   };
-  const lens = normalizeLensParams({ width: c.width, height: c.height, radius: 999, blur: 0 });
+  // The lens's own blur is not a thumb's: the look's is.
+  const lens = normalizeLensParams({ width: c.width, height: c.height, radius: 999, blur: 9 });
   const geometry = { left: c.left, top: c.top, width: lens.width, height: lens.height, radius: lens.radius };
   const viewport = thumbViewport(geometry, thumb.look, c.pixelRatio);
   return {
@@ -201,6 +207,84 @@ const CASES: Case[] = [
   },
 ];
 
+/** The library's own lens settings over the default look: each a different part of the field. */
+const OPTICS_CASES: Case[] = [
+  { ...CASES[0], name: "a plain bend", look: { scaleX: 18, scaleY: 12 } },
+  {
+    ...CASES[4],
+    name: "a deep bend, little splay, colours apart",
+    look: { scaleX: 20, scaleY: 20, depth: 30, splay: 0.2, chroma: 2 },
+  },
+  {
+    ...CASES[2],
+    name: "a dome, half lifted, at 1x",
+    look: { scaleX: 10, scaleY: 10, dome: 80, maxSlope: 100 },
+  },
+  {
+    ...CASES[1],
+    name: "a full dome over a shallow rim",
+    look: { scaleX: 8, scaleY: 14, dome: 100, depth: 5 },
+  },
+  {
+    ...CASES[3],
+    name: "glow and edge light, turned",
+    look: {
+      glow: 2,
+      edge: 1.5,
+      glowSpread: 0.4,
+      glowExponent: 2.5,
+      edgeExponent: 0.6,
+      specularRotation: 120,
+    },
+  },
+  { ...CASES[0], name: "colours apart on the thumb's own bend alone", look: { chroma: 3 } },
+  { ...CASES[3], name: "colours apart over a slider's own fringe", look: { chroma: 1.5 } },
+  {
+    ...CASES[3],
+    name: "everything, held by the fold cap",
+    look: { scaleX: 60, scaleY: 60, depth: 20, splay: 0.5, chroma: 1, glow: 1, edge: 1, maxSlope: 0.5 },
+  },
+  {
+    ...CASES[5],
+    name: "a bend the other way, barely lifted",
+    look: { scaleX: -16, scaleY: -10, depth: 16, chroma: 0.8, glow: 0.6 },
+  },
+];
+
+/** How many pixels differ by more than `by` in any channel, premultiplied. */
+function differing(a: PixelGrid, b: PixelGrid, by: number): number {
+  let count = 0;
+  for (let i = 0; i < a.data.length; i += 4) {
+    const alphaA = a.data[i + 3] / 255;
+    const alphaB = b.data[i + 3] / 255;
+    let worst = Math.abs(a.data[i + 3] - b.data[i + 3]);
+    for (let ch = 0; ch < 3; ch += 1) {
+      worst = Math.max(worst, Math.abs(a.data[i + ch] * alphaA - b.data[i + ch] * alphaB));
+    }
+    if (worst > by) count += 1;
+  }
+  return count;
+}
+
+/** How much the picture changes from pixel to pixel across the middle of the lens. */
+function detail(grid: PixelGrid): number {
+  let total = 0;
+  const y0 = Math.round(grid.height * 0.4);
+  const y1 = Math.round(grid.height * 0.6);
+  const x0 = Math.round(grid.width * 0.35);
+  const x1 = Math.round(grid.width * 0.65);
+  for (let y = y0; y < y1; y += 1) {
+    for (let x = x0; x < x1; x += 1) {
+      const i = (y * grid.width + x) * 4;
+      for (let ch = 0; ch < 3; ch += 1) {
+        total += Math.abs(grid.data[i + ch] - grid.data[i + 4 + ch]);
+        total += Math.abs(grid.data[i + ch] - grid.data[i + grid.width * 4 + ch]);
+      }
+    }
+  }
+  return total;
+}
+
 describe("the thumb pass on this browser's GPU", () => {
   it.each(CASES)(
     "draws what the TypeScript version draws: $kind, $appearance, lift $lift at $pixelRatio x",
@@ -219,6 +303,51 @@ describe("the thumb pass on this browser's GPU", () => {
       expect(delta.over, `pixels more than 3 apart; worst ${delta.max} at ${delta.at}`).toBe(0);
     },
   );
+
+  it.each(OPTICS_CASES)(
+    "draws the library's own lens as the TypeScript version does: $name ($kind at $pixelRatio x)",
+    (c) => {
+      const scene = makeScene(
+        Math.round(SCENE_WIDTH * c.pixelRatio),
+        Math.round(SCENE_HEIGHT * c.pixelRatio),
+        3,
+      );
+      const { input, thumb } = makeInput(c, scene);
+      const gpu = drawGpu(input);
+      const cpu = drawCpu(c, input, thumb, scene);
+      expect([gpu.width, gpu.height]).toEqual([cpu.width, cpu.height]);
+      const delta = premultipliedDelta(gpu, cpu);
+      expect(delta.over, `pixels more than 3 apart; worst ${delta.max} at ${delta.at}`).toBe(0);
+
+      // And it is a different picture from the default look's, on both.
+      const plain = makeInput({ ...c, look: undefined }, scene);
+      const changed = differing(gpu, drawGpu(plain.input), 6);
+      expect(changed).toBeGreaterThan(gpu.width * gpu.height * 0.01);
+      expect(differing(cpu, drawCpu(c, plain.input, plain.thumb, scene), 6)).toBeGreaterThan(changed * 0.8);
+    },
+  );
+
+  it("blurs what shows through by the look's blur, and by nothing else", () => {
+    const c = CASES[0];
+    const scene = makeScene(SCENE_WIDTH * c.pixelRatio, SCENE_HEIGHT * c.pixelRatio, 3);
+    const sharp = drawGpu(makeInput(c, scene).input);
+    const soft = drawGpu(makeInput({ ...c, look: { blur: 3 } }, scene).input);
+    const softer = drawGpu(makeInput({ ...c, look: { blur: 8 } }, scene).input);
+    expect([soft.width, soft.height]).toEqual([sharp.width, sharp.height]);
+    expect(detail(sharp)).toBeGreaterThan(0);
+    expect(detail(soft)).toBeLessThan(detail(sharp) * 0.6);
+    expect(detail(softer)).toBeLessThan(detail(soft) * 0.8);
+    // The thumb itself is not blurred with it: the same pixels are glass. (The hairline
+    // outside is weighed by the scene behind it, so its alpha follows the blur.)
+    let moved = 0;
+    for (let i = 3; i < sharp.data.length; i += 4) {
+      if ((sharp.data[i] === 255) !== (soft.data[i] === 255)) moved += 1;
+    }
+    expect(moved).toBe(0);
+    // A blur that rounds to no pixels is the sharp picture.
+    const none = drawGpu(makeInput({ ...c, look: { blur: 0.2 } }, scene).input);
+    expect(differing(none, sharp, 0)).toBe(0);
+  });
 
   it("is glass inside the lens and only shade outside it", () => {
     const c = CASES[0];
@@ -298,8 +427,8 @@ describe("the thumb program on the shared compositor", () => {
     expect(programs.count()).toBe(built);
   });
 
-  it.each([CASES[0], CASES[4]])(
-    "draws a thumb into its canvas as the TypeScript version does, without being asked first: $kind at $pixelRatio x",
+  it.each([CASES[0], CASES[4], OPTICS_CASES[1], OPTICS_CASES[7]])(
+    "draws a thumb into its canvas as the TypeScript version does, without being asked first: $kind at $pixelRatio x $name",
     async (c) => {
       const scene = makeScene(
         Math.round(SCENE_WIDTH * c.pixelRatio),

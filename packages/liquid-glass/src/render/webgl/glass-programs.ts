@@ -93,6 +93,11 @@ const THUMB_UNIFORMS = [
   "u_shadow",
   "u_edge",
   "u_rest",
+  "u_opticsMode",
+  "u_optics",
+  "u_opticsDome",
+  "u_opticsLight",
+  "u_opticsLightShape",
 ] as const;
 
 /** Every uniform of the glass shaders, across all kinds. */

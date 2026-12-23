@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { normalizeLensParams } from "../../engine/defaults";
 import { clampLensScales } from "../../engine/map-slope";
 import { MERGED_ALPHA_DISTANCE_RANGE } from "../../engine/merged";
-import { generateDisplacementMap } from "../../engine/ts-engine";
+import { computeDomeConstants, generateDisplacementMap } from "../../engine/ts-engine";
 import type { DisplacementMap } from "../../engine/types";
 import { beginResources, createWebglGlassRenderer, deleteResources, type WebglGlassDrawInput } from "./renderer";
 import { planBlur } from "./blur";
@@ -1289,10 +1289,19 @@ describe("uniforms are only sent when they change", () => {
 });
 
 describe("a thumb draw", () => {
-  /** A look whose every number is different, so each uniform component says where it came from. */
-  const look = Object.fromEntries(
-    GLASS_THUMB_LOOK_KEYS.map((key, index) => [key, (index + 1) / 32]),
-  ) as unknown as GlassThumbLook;
+  /**
+   * A look whose every number is different, so each uniform component says where it came from.
+   * All but its blur, which is off: these draws read the scene as it is.
+   */
+  const look = {
+    ...Object.fromEntries(GLASS_THUMB_LOOK_KEYS.map((key, index) => [key, (index + 1) / 64])),
+    blur: 0,
+  } as unknown as GlassThumbLook;
+  /** What the engine makes of the look's dome over a lens of this half size. */
+  const domeOf = (halfW: number, halfH: number): number[] => {
+    const dome = computeDomeConstants(look.dome, halfW, halfH);
+    return [dome.rx, dome.ry, dome.scaleX, dome.scaleY];
+  };
   const thumbOf = (overrides: Partial<GlassThumbLens> = {}): GlassThumbLens => ({
     kind: "switch",
     lift: 0.75,
@@ -1386,7 +1395,94 @@ describe("a thumb draw", () => {
       u_shadow: [look.shadow, look.shadowOffset, look.shadowBlur, look.shadowWidth],
       u_edge: [look.hairlineWidth, look.rimShade],
       u_rest: [15, 1 / 3, 2.5, 0.22],
+      // The library's own lens is on, with the look's colour separation.
+      u_opticsMode: [1, look.chroma],
+      u_optics: [look.scaleX, look.scaleY, look.depth, look.splay],
+      u_opticsDome: domeOf(25, 16.5),
+      // Glow, edge, then where the glow starts along the light's axis and over how much it rises.
+      u_opticsLight: [look.glow, look.edge, (1 - look.glowSpread) * Math.SQRT2, look.glowSpread * Math.SQRT2],
+      u_opticsLightShape: [
+        look.glowExponent,
+        look.edgeExponent,
+        Math.cos((look.specularRotation * Math.PI) / 180),
+        Math.sin((look.specularRotation * Math.PI) / 180),
+      ],
     });
+    renderer.destroy();
+  });
+
+  it.each([
+    ["switch", "light"],
+    ["switch", "dark"],
+    ["slider", "light"],
+    ["slider", "dark"],
+  ] as const)("leaves the library's lens off for the default %s look on a %s surface", (kind, appearance) => {
+    const { renderer, sent } = setup();
+    renderer.render(thumbInput({ thumb: thumbOf({ kind, look: glassThumbLook(kind, appearance) }) }));
+    const uniforms = sent();
+    expect(uniforms.u_opticsMode).toEqual([0, 0]);
+    // Nothing of the lens is sent: the shader does not read it.
+    for (const name of ["u_optics", "u_opticsDome", "u_opticsLight", "u_opticsLightShape"]) {
+      expect(name in uniforms, name).toBe(false);
+    }
+    renderer.destroy();
+  });
+
+  it.each([
+    ["a displacement along x", { scaleX: 6 }],
+    ["a displacement along y", { scaleY: -6 }],
+    ["a glow", { glow: 0.4 }],
+    ["an edge", { edge: 0.4 }],
+  ])("turns the library's lens on for %s alone", (_name, overrides) => {
+    const { renderer, sent } = setup();
+    const defaults = glassThumbLook("slider");
+    renderer.render(thumbInput({ thumb: thumbOf({ kind: "slider", look: { ...defaults, ...overrides } }) }));
+    const uniforms = sent();
+    expect(uniforms.u_opticsMode).toEqual([1, 0]);
+    expect(uniforms.u_optics.slice(2)).toEqual([defaults.depth, defaults.splay]);
+    expect(uniforms.u_opticsLight.slice(0, 2)).toEqual([
+      "glow" in overrides ? 0.4 : 0,
+      "edge" in overrides ? 0.4 : 0,
+    ]);
+    renderer.destroy();
+  });
+
+  it("sends the colour separation without the lens: it follows the thumb's own bend too", () => {
+    const { renderer, sent } = setup();
+    renderer.render(thumbInput({ thumb: thumbOf({ look: { ...glassThumbLook("switch"), chroma: 0.75 } }) }));
+    const uniforms = sent();
+    expect(uniforms.u_opticsMode).toEqual([0, 0.75]);
+    expect("u_optics" in uniforms).toBe(false);
+    renderer.destroy();
+  });
+
+  it.each([
+    [500, 8],
+    [-3, 0],
+    [Number.NaN, 0],
+  ])("holds the colour separation to the range LensParams gives it: %s is sent as %s", (chroma, sentAs) => {
+    const { renderer, sent } = setup();
+    // Something else first, so the value under test is a change and is sent.
+    renderer.render(thumbInput({ thumb: thumbOf({ look: { ...glassThumbLook("switch"), chroma: 1.5 } }) }));
+    sent();
+    renderer.render(thumbInput({ thumb: thumbOf({ look: { ...glassThumbLook("switch"), chroma } }) }));
+    expect(sent().u_opticsMode).toEqual([0, sentAs]);
+    renderer.destroy();
+  });
+
+  it("sends the displacement as the fold cap leaves it", () => {
+    const { renderer, sent } = setup();
+    const steep = { ...glassThumbLook("slider"), scaleX: 60, scaleY: 60, depth: 3 };
+    renderer.render(thumbInput({ thumb: thumbOf({ kind: "slider", look: steep }) }));
+    const capped = sent().u_optics;
+    expect(capped[0]).toBeGreaterThan(0);
+    expect(capped[0]).toBeLessThan(60);
+    expect(capped[1]).toBeGreaterThan(0);
+    expect(capped[1]).toBeLessThan(60);
+
+    // With the cap out of the way the look's own numbers go through.
+    renderer.render(thumbInput({ thumb: thumbOf({ kind: "slider", look: { ...steep, maxSlope: 100 } }) }));
+    expect(sent().u_optics.slice(0, 2)).toEqual([60, 60]);
     renderer.destroy();
   });
 
@@ -1397,7 +1493,10 @@ describe("a thumb draw", () => {
     expect([...names].sort()).toEqual([...glassUniformNames("thumb")].sort());
     // Every look number went somewhere, and the resting rim is the shared one.
     const values = Object.values(sent()).flat();
-    for (const key of GLASS_THUMB_LOOK_KEYS.filter((name) => name !== "growX" && name !== "growY")) {
+    // (The growth sizes the lens before the draw; the blur goes to the blur pass; the dome, the
+    // glow's spread, the light's angle and the fold cap reach the shader worked out.)
+    const elsewhere = ["growX", "growY", "blur", "dome", "glowSpread", "specularRotation", "maxSlope"];
+    for (const key of GLASS_THUMB_LOOK_KEYS.filter((name) => !elsewhere.includes(name))) {
       expect(values, key).toContain(look[key]);
     }
     expect(Object.values(THUMB_REST_RIM).every((value) => values.includes(value))).toBe(true);
@@ -1479,7 +1578,7 @@ describe("a thumb draw", () => {
     renderer.destroy();
   });
 
-  it("reads the scene sharp: no blur pass, however much blur the lens asks for", () => {
+  it("reads the scene sharp unless its look asks for a blur, however much the lens asks for", () => {
     const { renderer, drawKinds, sent } = setup();
     const base = thumbInput();
     const blurry = { ...base.lens, blur: 12 };
@@ -1489,6 +1588,13 @@ describe("a thumb draw", () => {
     expect(drawKinds[drawKinds.length - 1]).toBe("thumb");
     // The texture is the scene itself, unpadded.
     expect(sent().u_sceneUv).toEqual([1, 1, 0, 0]);
+
+    // The look's blur is what blurs it, into a padded grid.
+    drawKinds.length = 0;
+    renderer.render(thumbInput({ thumb: thumbOf({ look: { ...look, blur: 4 } }), sceneKey: "blurred" }));
+    expect(drawKinds).toContain("blur");
+    expect(drawKinds[drawKinds.length - 1]).toBe("thumb");
+    expect(sent().u_sceneUv).not.toEqual([1, 1, 0, 0]);
 
     // The same input as a lens does blur, into a padded grid.
     drawKinds.length = 0;
@@ -1544,7 +1650,8 @@ describe("a thumb draw", () => {
         geometry: { left: 40, top: 23.5, width: 52, height: 33, radius: 16.5 },
       }),
     );
-    expect(sent()).toEqual({ u_box: [66, 40, 26, 16.5] });
+    // The dome is fitted to the lens, so it follows the box.
+    expect(sent()).toEqual({ u_box: [66, 40, 26, 16.5], u_opticsDome: domeOf(26, 16.5) });
 
     // One number of the look changes.
     renderer.render(

@@ -441,6 +441,14 @@ node.flush(); // draw in this frame rather than the next
 - `glassThumbLook(kind, appearance)` gives the defaults for a light or a dark
   surface; `resolveGlassThumbLook(kind, appearance, overrides)` lays your
   numbers over them. `GlassThumbLook` documents each one.
+- The library's own lens goes over that look, off by default: `scaleX`,
+  `scaleY`, `depth`, `dome`, `splay`, `maxSlope` (displacement, added to the
+  thumb's own bend), `chroma` (colour separation along the whole bend),
+  `glow`, `edge` and their shape settings (light on the face), and `blur`.
+  They are look settings with the names, units and limits of `LensParams`,
+  and they come in with the lift;
+  `glassThumbOpticsFromLens(lens)` picks them out of a lens's settings. A
+  node's `sourceZoom` applies to a thumb as to any node.
 - `createGlassThumbSliderMachine()` is the slider's counterpart: the lens
   squashes with its speed, wobbles when it stops, and stretches when it is
   pulled past an end.
@@ -452,7 +460,7 @@ node.flush(); // draw in this frame rather than the next
 
 The drawing, the default numbers and the motion are ported from
 [unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (MIT); see
-`THIRD_PARTY_NOTICES.md`.
+`THIRD_PARTY_NOTICES.md`. The lens settings above are this library's own.
 
 ## Renderers
 

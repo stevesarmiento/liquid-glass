@@ -9,9 +9,20 @@
  * side by side. Keep this file and `thumb.frag.glsl` in step.
  *
  * Coordinates are CSS px in the scene the lens sits in, y down.
+ *
+ * Not ported: the library's own lens (`./optics`), which a look can lay
+ * over the thumb's, and the colour separation along the whole bend.
  */
 
 import { THUMB_REST_RIM, thumbFit, type GlassThumbLens } from "./look";
+import {
+  THUMB_CHROMA_GREEN,
+  THUMB_CHROMA_RED,
+  resolveThumbOptics,
+  thumbChroma,
+  thumbOpticsAt,
+  type ThumbOptics,
+} from "./optics";
 
 /** Reads the scene behind the glass at a CSS position: straight RGB, 0..1, into `out`. */
 export type ThumbSceneSampler = (x: number, y: number, out: Float32Array) => void;
@@ -205,6 +216,7 @@ function rimPull(within: number, radius: number): number {
 
 const sampleA = new Float32Array(3);
 const sampleB = new Float32Array(3);
+const ours = new Float64Array(3);
 const scratchField: ThumbField = { d: 0, nx: 0, ny: -1, r: 0 };
 
 /**
@@ -223,6 +235,7 @@ export function shadeThumbPixel(
   pixel: number,
   sample: ThumbSceneSampler,
   out: Float32Array,
+  optics: ThumbOptics | null = resolveThumbOptics(lens.look, shape),
 ): void {
   const look = lens.look;
   const toggle = lens.kind === "switch";
@@ -309,13 +322,37 @@ export function shadeThumbPixel(
     lensShiftY = -ny * look.rimBend * size * lensCurve;
     dispersion = look.dispersion * size * lensCurve * lensCurve;
   }
-  const atX = px + mix(-nx * bodyPull, lensShiftX, lift);
-  const atY = py + mix(-ny * bodyPull, lensShiftY, lift);
+  let shiftX = mix(-nx * bodyPull, lensShiftX, lift);
+  let shiftY = mix(-ny * bodyPull, lensShiftY, lift);
+  let light = 0;
+  if (optics) {
+    // The library's own lens comes in over the thumb's as the thumb lifts.
+    thumbOpticsAt(optics, px - shape.cx, py - shape.cy, ours);
+    shiftX += ours[0] * lift;
+    shiftY += ours[1] * lift;
+    light = ours[2] * lift;
+  }
+  const atX = px + shiftX;
+  const atY = py + shiftY;
   const split = mix(THUMB_REST_RIM.dispersion * bodyPull, dispersion, lift);
+  const fringed = !toggle && Math.abs(split) > 0.01;
+  const chroma = thumbChroma(look);
   let r: number;
   let g: number;
   let b: number;
-  if (!toggle && Math.abs(split) > 0.01) {
+  if (chroma > 0) {
+    // Red and green are looked up further along the whole bend than blue.
+    const fringeX = fringed ? nx * split : 0;
+    const fringeY = fringed ? ny * split : 0;
+    const red = 1 + THUMB_CHROMA_RED * chroma;
+    const green = 1 + THUMB_CHROMA_GREEN * chroma;
+    sample(px + shiftX * red - fringeX, py + shiftY * red - fringeY, sampleA);
+    r = sampleA[0];
+    sample(px + shiftX * green, py + shiftY * green, sampleA);
+    g = sampleA[1];
+    sample(atX + fringeX, atY + fringeY, sampleA);
+    b = sampleA[2];
+  } else if (fringed) {
     sample(atX - nx * split, atY - ny * split, sampleA);
     r = sampleA[0];
     sample(atX, atY, sampleA);
@@ -327,6 +364,12 @@ export function shadeThumbPixel(
     r = sampleA[0];
     g = sampleA[1];
     b = sampleA[2];
+  }
+
+  if (light > 0) {
+    r = mix(r, 1, light);
+    g = mix(g, 1, light);
+    b = mix(b, 1, light);
   }
 
   // The face: the whole of it catches light. Keep saturated fills vivid through the glass,

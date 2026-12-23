@@ -1118,8 +1118,55 @@ describe("createGlassNode", () => {
     });
 
     it("has a scene key that does not depend on where the lens is", () => {
-      create({ thumb, sourceZoom: 0.8 });
-      expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:0.8");
+      create({ thumb });
+      expect(lastWebgl().sceneKey).toBe("v:1|0,0|z:1");
+    });
+
+    describe("zoomed", () => {
+      /** The centre the zoom is about, as the key carries it. */
+      const centreOf = (paint: ReturnType<typeof lastWebgl>) =>
+        `${paint.lensX + paint.lens.width / 2},${paint.lensY + paint.lens.height / 2}`;
+
+      it("has a scene key that names the lens's centre: the zoom is about it", () => {
+        create({ thumb, sourceZoom: 0.8 });
+        const paint = lastWebgl();
+        expect(paint.sceneKey).toBe(`v:1|${centreOf(paint)}|z:0.8`);
+        expect(paint.sceneKey).not.toBe("v:1|0,0|z:0.8");
+        expect(paint.sourceZoom).toBe(0.8);
+      });
+
+      it("moving the lens changes the scene key, so the source is drawn again about the new centre", () => {
+        const handle = create({ thumb, sourceZoom: 1.2 });
+        const keys = new Set([lastWebgl().sceneKey]);
+        for (const [lensX, lensY] of [
+          [90, 20],
+          [120.5, 20],
+          [120.5, 23],
+        ]) {
+          handle.update({ lensX, lensY });
+          flushFrame();
+          const paint = lastWebgl();
+          expect(paint.sceneKey).toBe(`v:1|${centreOf(paint)}|z:1.2`);
+          keys.add(paint.sceneKey);
+        }
+        expect(keys.size).toBe(4);
+      });
+
+      it("a lens that grows about its centre keeps its scene key", () => {
+        const handle = create({
+          thumb,
+          sourceZoom: 1.2,
+          lens: { width: 40, height: 24, radius: 12 },
+          lensX: 100,
+          lensY: 30,
+        });
+        const key = lastWebgl().sceneKey;
+        expect(key).toBe("v:1|120,42|z:1.2");
+        handle.update({ lens: { width: 56, height: 36, radius: 18 }, lensX: 92, lensY: 24 });
+        flushFrame();
+        expect(lastWebgl().lens.width).toBe(56);
+        expect(lastWebgl().sceneKey).toBe(key);
+      });
     });
 
     it("moving the lens over a versioned source redraws the lens with the same scene key: the source is not drawn again", () => {
@@ -1148,10 +1195,13 @@ describe("createGlassNode", () => {
       expect(lastWebgl().sceneKey).toBe("v:2|0,0|z:1");
       handle.update({ sourceZoom: 1.25 });
       flushFrame();
-      expect(lastWebgl().sceneKey).toBe("v:2|0,0|z:1.25");
+      expect(lastWebgl().sceneKey).toMatch(/^v:2\|[\d.]+,[\d.]+\|z:1\.25$/);
       handle.update({ sourceVersion: "b" });
       flushFrame();
-      expect(lastWebgl().sceneKey).toBe("v:b|0,0|z:1.25");
+      expect(lastWebgl().sceneKey).toMatch(/^v:b\|[\d.]+,[\d.]+\|z:1\.25$/);
+      handle.update({ sourceZoom: 1 });
+      flushFrame();
+      expect(lastWebgl().sceneKey).toBe("v:b|0,0|z:1");
     });
 
     it("has no scene key without a source version, like any node", () => {

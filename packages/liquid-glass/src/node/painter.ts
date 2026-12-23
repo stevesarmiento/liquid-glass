@@ -166,6 +166,7 @@ export function createGlassNodePainter(options: GlassNodePainterOptions): GlassN
           },
           lens: paint.thumb,
           viewport: thumbViewport(geometry, paint.thumb.look, pixelRatio),
+          pixelRatio,
         });
         if (drawn) {
           placeCanvas(canvas, build, true);

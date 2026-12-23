@@ -211,6 +211,11 @@ describe("glass shader sources", () => {
         "u_shadow",
         "u_edge",
         "u_rest",
+        "u_opticsMode",
+        "u_optics",
+        "u_opticsDome",
+        "u_opticsLight",
+        "u_opticsLightShape",
       ]);
       expect(glassUniformNames("thumb")).toEqual(declared);
       for (const name of ["u_map", "u_lensOrigin", "u_lensSize", "u_ratio", "u_chromaScale", "u_radius"]) {

@@ -5,7 +5,9 @@
 
 export {
   GLASS_THUMB_LOOK_KEYS,
+  GLASS_THUMB_OPTICS_KEYS,
   glassThumbLook,
+  glassThumbOpticsFromLens,
   resolveGlassThumbLook,
   thumbBleed as glassThumbBleed,
   type GlassThumbAppearance,
@@ -13,6 +15,7 @@ export {
   type GlassThumbLens,
   type GlassThumbLook,
   type GlassThumbLookKey,
+  type GlassThumbOpticsKey,
 } from "./look";
 export {
   SLIDER_THUMB as GLASS_SLIDER_THUMB_MOTION,

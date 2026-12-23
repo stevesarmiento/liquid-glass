@@ -98,11 +98,13 @@ export interface GlassNodeOptions {
   /**
    * Draw the lifted thumb of a switch or a slider instead of a displacement
    * lens (see `glassThumbLook`). `lens` then only gives the lens's box and
-   * radius, which may be fractions of a pixel; the drawing reaches past the
+   * radius, which may be fractions of a pixel: displacement, chroma, glow
+   * and blur are the look's (`glassThumbOpticsFromLens` carries a lens's
+   * settings over). The drawing reaches past the
    * box for the hairline and the shadow, so nothing around the node may clip
    * it. The surface is not shown, and `drawSource` must draw the same scene
    * wherever the lens is: with a `sourceVersion`, moving the lens does not
-   * redraw it.
+   * redraw it (unless `sourceZoom` is not 1: the zoom is about the lens).
    */
   thumb?: GlassThumbLens;
 }
@@ -487,9 +489,12 @@ export function createGlassNode(options: GlassNodeOptions): GlassNodeHandle {
       lensX,
       lensY,
       source: drawSource,
-      // A thumb's scene does not depend on where the lens is.
+      // A thumb's scene does not depend on where the lens is, unless it is
+      // zoomed: the zoom is about the lens's centre.
       sceneKey: thumb
-        ? nodeSceneKey(sourceVersion, 0, 0, sourceZoom)
+        ? sourceZoom === 1
+          ? nodeSceneKey(sourceVersion, 0, 0, sourceZoom)
+          : nodeSceneKey(sourceVersion, lensX + lens.width / 2, lensY + lens.height / 2, sourceZoom)
         : nodeSceneKey(sourceVersion, lensX, lensY, sourceZoom),
       sourceZoom,
       thumb,

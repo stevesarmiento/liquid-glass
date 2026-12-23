@@ -41,6 +41,7 @@ import {
 } from "./glass-programs";
 import { beginProgramBuild, pollUntil } from "./programs";
 import { THUMB_REST_RIM } from "../../thumb/look";
+import { resolveThumbOptics, thumbBlur, thumbChroma } from "../../thumb/optics";
 import {
   GLASS_VERTEX_SHADER_SOURCE,
   drawProgramKind,
@@ -369,8 +370,9 @@ export function createWebglGlassRenderer(
         canvas.height = outH;
       }
 
-      // Match the CPU path: blur radius in device pixels. A thumb reads the scene sharp.
-      const blurRadiusPx = input.thumb ? 0 : Math.round(Math.max(0, input.lens.blur) * pixelRatio);
+      // Match the CPU path: blur radius in device pixels. A thumb's is its look's (none by default).
+      const blur = input.thumb ? thumbBlur(input.thumb.look) : input.lens.blur;
+      const blurRadiusPx = Math.round(Math.max(0, blur) * pixelRatio);
       const key = {
         sceneKey: input.sceneKey ?? null,
         sceneWidth: sceneW,
@@ -691,6 +693,23 @@ export function drawGlassPass(
       THUMB_REST_RIM.falloff,
       THUMB_REST_RIM.dispersion,
     );
+    // The library's own lens over the thumb's (src/thumb/optics.ts). Off, the shader skips it.
+    const optics = resolveThumbOptics(look, { hx: halfW, hy: halfH, radius });
+    setUniform2f(gl, p, "u_opticsMode", optics ? 1 : 0, thumbChroma(look));
+    if (optics) {
+      setUniform4f(gl, p, "u_optics", optics.scaleX, optics.scaleY, optics.depth, optics.splay);
+      setUniform4f(gl, p, "u_opticsDome", optics.domeRx, optics.domeRy, optics.domeScaleX, optics.domeScaleY);
+      setUniform4f(gl, p, "u_opticsLight", optics.glow, optics.edge, optics.glowThreshold, optics.glowRange);
+      setUniform4f(
+        gl,
+        p,
+        "u_opticsLightShape",
+        optics.glowExponent,
+        optics.edgeExponent,
+        optics.lightX,
+        optics.lightY,
+      );
+    }
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     addGlassStageTime("glass", glassNow() - startedAt);
     return;

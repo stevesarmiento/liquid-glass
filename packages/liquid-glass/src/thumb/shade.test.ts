@@ -16,6 +16,7 @@ import {
   type ThumbSceneSampler,
   type ThumbShape,
 } from "./shade";
+import { resolveThumbOptics, thumbOpticsAt, type ThumbOptics } from "./optics";
 
 /** The lifted lens of a switch: a 50 x 33 pill centred on (60, 40). */
 const PILL: ThumbShape = { cx: 60, cy: 40, hx: 25, hy: 16.5, radius: 16.5 };
@@ -983,6 +984,343 @@ describe("shadeThumbPixel", () => {
       expect(JSON.stringify(lens)).toBe(before);
       expect(shape).toEqual(PILL);
     });
+  });
+});
+
+describe("the library's own lens over the thumb's", () => {
+  /** Where each read of the scene lands, in order. */
+  const readsAt = (at: [number, number], lens: GlassThumbLens, optics?: ThumbOptics | null) => {
+    const sample = vi.fn(ramp);
+    const out = new Float32Array(4);
+    if (optics === undefined) shadeThumbPixel(at[0], at[1], PILL, lens, 1, sample, out);
+    else shadeThumbPixel(at[0], at[1], PILL, lens, 1, sample, out, optics);
+    return sample.mock.calls.map((call) => [call[0], call[1]] as [number, number]);
+  };
+  /** Well inside the face, off both axes: one read of the scene, no rim, no reflection. */
+  const inside: [number, number] = [PILL.cx + 9, PILL.cy + 5];
+  /** A lens that is all displacement, with the fold cap out of the way. */
+  const lensLook = { scaleX: 14, scaleY: 10, depth: 80, maxSlope: 100 };
+  const oursAt = (look: Partial<GlassThumbLook>, at: [number, number]): [number, number, number] => {
+    const optics = resolveThumbOptics({ ...glassThumbLook("switch"), ...look }, PILL);
+    if (!optics) throw new Error("the look left the lens off");
+    const out = new Float64Array(3);
+    thumbOpticsAt(optics, at[0] - PILL.cx, at[1] - PILL.cy, out);
+    return [out[0], out[1], out[2]];
+  };
+
+  it.each(["switch", "slider"] as const)(
+    "is not there for a default %s: every pixel is what it is without it",
+    (kind) => {
+      const lens = lensOf(kind);
+      for (let y = PILL.cy - PILL.hy - 6; y <= PILL.cy + PILL.hy + 20; y += 2.5) {
+        for (let x = PILL.cx - PILL.hx - 6; x <= PILL.cx + PILL.hx + 6; x += 2.5) {
+          const plain = new Float32Array(4);
+          const resolved = new Float32Array(4);
+          shadeThumbPixel(x, y, PILL, lens, 0.5, ramp, plain, null);
+          shadeThumbPixel(x, y, PILL, lens, 0.5, ramp, resolved);
+          expect(Array.from(resolved), `at ${x}, ${y}`).toEqual(Array.from(plain));
+        }
+      }
+    },
+  );
+
+  it("reads the scene once per pixel when it is off, as before", () => {
+    expect(readsAt(inside, lensOf("switch"))).toHaveLength(1);
+    expect(readsAt(inside, lensOf("switch", {}, lensLook))).toHaveLength(1);
+  });
+
+  it("moves the read by its own displacement, over the thumb's bend", () => {
+    const [[plainX, plainY]] = readsAt(inside, lensOf("switch"));
+    const [[x, y]] = readsAt(inside, lensOf("switch", {}, lensLook));
+    const [dx, dy] = oursAt(lensLook, inside);
+    expect(Math.abs(dx)).toBeGreaterThan(0.5);
+    expect(Math.abs(dy)).toBeGreaterThan(0.5);
+    expect(x - plainX).toBeCloseTo(dx, 9);
+    expect(y - plainY).toBeCloseTo(dy, 9);
+  });
+
+  it("is measured from the lens's centre, wherever the lens is", () => {
+    const moved: ThumbShape = { ...PILL, cx: PILL.cx + 31, cy: PILL.cy - 12 };
+    const read = (shape: ThumbShape, look: Partial<GlassThumbLook>): [number, number] => {
+      const sample = vi.fn(ramp);
+      const at: [number, number] = [shape.cx + 9, shape.cy + 5];
+      shadeThumbPixel(at[0], at[1], shape, lensOf("switch", {}, look), 1, sample, new Float32Array(4));
+      return [sample.mock.calls[0][0] - at[0], sample.mock.calls[0][1] - at[1]];
+    };
+    const here = read(PILL, lensLook);
+    const there = read(moved, lensLook);
+    expect(there[0]).toBeCloseTo(here[0], 9);
+    expect(there[1]).toBeCloseTo(here[1], 9);
+  });
+
+  it("comes in with the lift", () => {
+    for (const lift of [0.25, 0.5, 1]) {
+      const [[plainX, plainY]] = readsAt(inside, lensOf("switch", { lift }));
+      const [[x, y]] = readsAt(inside, lensOf("switch", { lift }, lensLook));
+      const [dx, dy] = oursAt(lensLook, inside);
+      expect(x - plainX).toBeCloseTo(dx * lift, 9);
+      expect(y - plainY).toBeCloseTo(dy * lift, 9);
+    }
+  });
+
+  it("does nothing to a thumb at rest", () => {
+    const at: [number, number] = [PILL.cx + 9, PILL.cy + 5];
+    const resting = shade(...at, lensOf("switch", { lift: 0 }), ramp);
+    expect(shade(...at, lensOf("switch", { lift: 0 }, { ...lensLook, glow: 2, edge: 2 }), ramp)).toEqual(
+      resting,
+    );
+  });
+
+  it("uses the lens it is handed rather than working one out", () => {
+    const lens = lensOf("switch", {}, lensLook);
+    const other = resolveThumbOptics({ ...lens.look, scaleX: 3, scaleY: 3 }, PILL);
+    const [[plainX]] = readsAt(inside, lens, null);
+    const [[x]] = readsAt(inside, lens, other);
+    const [[own]] = readsAt(inside, lens);
+    expect(x - plainX).toBeCloseTo(oursAt({ ...lensLook, scaleX: 3, scaleY: 3 }, inside)[0], 9);
+    expect(own - plainX).toBeCloseTo(oursAt(lensLook, inside)[0], 9);
+    // Handed none, the thumb is drawn without it, whatever its look says.
+    expect(readsAt(inside, lens, null)).toEqual(readsAt(inside, lensOf("switch")));
+  });
+
+  describe("its light", () => {
+    // The glow lies along the light's axis: full at the bottom right, none at the top right.
+    const lit: [number, number] = [PILL.cx + 12, PILL.cy + 12];
+    const unlit: [number, number] = [PILL.cx + 12, PILL.cy - 12];
+    const glow = { glow: 4, depth: 80, reflect: 0 };
+    const plain = { reflect: 0 };
+
+    it("falls where the lens's glow falls", () => {
+      expect(oursAt(glow, lit)[2]).toBeGreaterThan(0.3);
+      expect(oursAt(glow, lit)[2]).toBeLessThan(0.52);
+      expect(oursAt(glow, unlit)[2]).toBe(0);
+      // Nearer the rim it is at its most: 52% of the way to white.
+      expect(oursAt(glow, [PILL.cx + 15, PILL.cy + 12])[2]).toBeCloseTo(0.52, 9);
+    });
+
+    it.each([
+      ["a black scene", 0],
+      ["a dark scene", 0.2],
+      ["a bright scene", 0.8],
+    ])("takes %s towards white before the face is drawn over it", (_name, value) => {
+      // Lit by L, a scene of one colour c is drawn as a scene of c + (1 - c) L is unlit:
+      // the veil, the shades and the shine all go over the light.
+      const amount = oursAt(glow, lit)[2];
+      for (const kind of ["switch", "slider"] as const) {
+        const got = shade(...lit, lensOf(kind, {}, glow), flat(value));
+        const same = shade(...lit, lensOf(kind, {}, plain), flat(value + (1 - value) * amount));
+        for (let channel = 0; channel < 4; channel += 1) expect(got[channel]).toBeCloseTo(same[channel], 6);
+        expect(got[0]).toBeGreaterThan(shade(...lit, lensOf(kind, {}, plain), flat(value))[0] + 0.03);
+      }
+    });
+
+    it("comes in with the lift", () => {
+      const amount = oursAt(glow, lit)[2];
+      const state = { lift: 0.5, alpha: 1 };
+      const got = shade(...lit, lensOf("slider", state, glow), flat(0.2));
+      const same = shade(...lit, lensOf("slider", state, plain), flat(0.2 + 0.8 * amount * 0.5));
+      for (let channel = 0; channel < 4; channel += 1) expect(got[channel]).toBeCloseTo(same[channel], 6);
+    });
+
+    it("lights each channel alike, by how far it is from white", () => {
+      const amount = oursAt(glow, lit)[2];
+      const lift = (value: number) => value + (1 - value) * amount;
+      const got = shade(...lit, lensOf("slider", {}, { ...glow, vivid: 0 }), flat(0.1, 0.5, 0.9));
+      const same = shade(
+        ...lit,
+        lensOf("slider", {}, { ...plain, vivid: 0 }),
+        flat(lift(0.1), lift(0.5), lift(0.9)),
+      );
+      for (let channel = 0; channel < 4; channel += 1) expect(got[channel]).toBeCloseTo(same[channel], 6);
+    });
+
+    it("leaves the face as it was where the glow does not fall", () => {
+      const dark = flat(0.2);
+      expect(shade(...unlit, lensOf("slider", {}, glow), dark)).toEqual(
+        shade(...unlit, lensOf("slider", {}, plain), dark),
+      );
+    });
+
+    it("lights along the edge too", () => {
+      const rim: [number, number] = [PILL.cx, PILL.cy - PILL.hy + 0.5];
+      const edge = { edge: 4, reflect: 0 };
+      expect(oursAt(edge, rim)[2]).toBeCloseTo(0.52, 9);
+      expect(oursAt(edge, [PILL.cx, PILL.cy])[2]).toBe(0);
+      const got = shade(...rim, lensOf("slider", {}, edge), flat(0.2));
+      expect(got[0]).toBeGreaterThan(shade(...rim, lensOf("slider", {}, plain), flat(0.2))[0] + 0.05);
+    });
+  });
+});
+
+describe("the colour separation along the bend", () => {
+  const reads = (at: [number, number], lens: GlassThumbLens) => {
+    const sample = vi.fn(ramp);
+    shadeThumbPixel(at[0], at[1], PILL, lens, 1, sample, new Float32Array(4));
+    return sample.mock.calls.map((call) => [call[0], call[1]] as [number, number]);
+  };
+  /** Near the left end of the pill, where a lifted switch pinches hard. */
+  const bent: [number, number] = [PILL.cx - PILL.hx + 6, PILL.cy + 3];
+
+  it("reads the scene three times, red and green further along the bend than blue", () => {
+    const [[plainX, plainY]] = reads(bent, lensOf("switch"));
+    const shiftX = plainX - bent[0];
+    const shiftY = plainY - bent[1];
+    expect(Math.hypot(shiftX, shiftY)).toBeGreaterThan(2);
+
+    const three = reads(bent, lensOf("switch", {}, { chroma: 1.5 }));
+    expect(three).toHaveLength(3);
+    const [red, green, blue] = three;
+    expect(red[0]).toBeCloseTo(bent[0] + shiftX * 1.3, 9);
+    expect(red[1]).toBeCloseTo(bent[1] + shiftY * 1.3, 9);
+    expect(green[0]).toBeCloseTo(bent[0] + shiftX * 1.15, 9);
+    expect(green[1]).toBeCloseTo(bent[1] + shiftY * 1.15, 9);
+    // Blue stays where the single read was.
+    expect(blue[0]).toBeCloseTo(plainX, 9);
+    expect(blue[1]).toBeCloseTo(plainY, 9);
+  });
+
+  it("takes red from the red read, green from the green, blue from the blue", () => {
+    // A grey ramp: the further left a channel is read, the darker it comes out.
+    const [[plainX]] = reads(bent, lensOf("switch"));
+    expect(plainX).toBeLessThan(bent[0]);
+    const quiet = { vivid: 0, reflect: 0 };
+    const [r, g, b] = shade(...bent, lensOf("switch", {}, { ...quiet, chroma: 2 }), greyRamp);
+    expect(r).toBeLessThan(g);
+    expect(g).toBeLessThan(b);
+    const [r0, g0, b0] = shade(...bent, lensOf("switch", {}, quiet), greyRamp);
+    expect(r0).toBe(g0);
+    expect(g0).toBe(b0);
+    // Blue is read where everything was read before.
+    expect(b).toBe(b0);
+  });
+
+  it("takes each channel from its own read and from no other", () => {
+    // The first read is bright in red only, the second in green only, the third in blue only.
+    let call = 0;
+    const tagged: ThumbSceneSampler = (_x, _y, out) => {
+      out[0] = call === 0 ? 0.8 : 0.2;
+      out[1] = call === 1 ? 0.8 : 0.2;
+      out[2] = call === 2 ? 0.8 : 0.2;
+      call += 1;
+    };
+    const quiet = { vivid: 0, reflect: 0 };
+    for (const kind of ["switch", "slider"] as const) {
+      const at: [number, number] = kind === "switch" ? bent : [PILL.cx - PILL.hx + 2, PILL.cy + 2];
+      call = 0;
+      const got = shade(...at, lensOf(kind, {}, { ...quiet, chroma: 2 }), tagged);
+      expect(call).toBe(3);
+      // Every channel got its bright read: the same as a scene that is bright all over.
+      const bright = shade(...at, lensOf(kind, {}, { ...quiet, chroma: 2 }), flat(0.8));
+      for (let channel = 0; channel < 4; channel += 1) expect(got[channel]).toBeCloseTo(bright[channel], 6);
+    }
+    // A slider's own fringe, with no separation asked for, routes its three reads the same way.
+    const rim: [number, number] = [PILL.cx - PILL.hx + 2, PILL.cy + 2];
+    call = 0;
+    const own = shade(...rim, lensOf("slider", {}, quiet), tagged);
+    expect(call).toBe(3);
+    const bright = shade(...rim, lensOf("slider", {}, quiet), flat(0.8));
+    for (let channel = 0; channel < 4; channel += 1) expect(own[channel]).toBeCloseTo(bright[channel], 6);
+  });
+
+  it("separates nothing where nothing bends", () => {
+    const still = { pinchX: 0, pinchY: 0, squeeze: 0, reflect: 0, vivid: 0 };
+    const centre: [number, number] = [PILL.cx + 4, PILL.cy];
+    const three = reads(centre, lensOf("switch", {}, { ...still, chroma: 3 }));
+    expect(three).toHaveLength(3);
+    for (const [x, y] of three) {
+      expect(x).toBeCloseTo(centre[0], 9);
+      expect(y).toBeCloseTo(centre[1], 9);
+    }
+  });
+
+  it("follows the library's lens as well as the thumb's own bend", () => {
+    const lensLook = { scaleX: 14, scaleY: 10, depth: 80, maxSlope: 100 };
+    const inside: [number, number] = [PILL.cx + 9, PILL.cy + 5];
+    const [[plainX, plainY]] = reads(inside, lensOf("switch", {}, lensLook));
+    const [red, green, blue] = reads(inside, lensOf("switch", {}, { ...lensLook, chroma: 1 }));
+    expect(blue[0]).toBeCloseTo(plainX, 9);
+    expect(red[0] - inside[0]).toBeCloseTo((plainX - inside[0]) * 1.2, 9);
+    expect(red[1] - inside[1]).toBeCloseTo((plainY - inside[1]) * 1.2, 9);
+    expect(green[0] - inside[0]).toBeCloseTo((plainX - inside[0]) * 1.1, 9);
+  });
+
+  it("keeps a slider's own fringe at the rim, on top", () => {
+    const rim: [number, number] = [PILL.cx - PILL.hx + 2, PILL.cy + 2];
+    const own = reads(rim, lensOf("slider"));
+    // The slider's fringe alone: red and blue either side of green, along the normal.
+    expect(own).toHaveLength(3);
+    const shiftX = own[1][0] - rim[0];
+    const shiftY = own[1][1] - rim[1];
+    const both = reads(rim, lensOf("slider", {}, { chroma: 1 }));
+    expect(both).toHaveLength(3);
+    expect(both[0][0] - own[0][0]).toBeCloseTo(shiftX * 0.2, 9);
+    expect(both[0][1] - own[0][1]).toBeCloseTo(shiftY * 0.2, 9);
+    expect(both[1][0] - own[1][0]).toBeCloseTo(shiftX * 0.1, 9);
+    expect(both[2][0]).toBeCloseTo(own[2][0], 9);
+    expect(both[2][1]).toBeCloseTo(own[2][1], 9);
+  });
+
+  it("with no fringe of its own, a slider's three reads are the bend's alone", () => {
+    const rim: [number, number] = [PILL.cx - PILL.hx + 2, PILL.cy + 2];
+    const [[plainX, plainY]] = reads(rim, lensOf("slider", {}, { dispersion: 0 }));
+    const [red, green, blue] = reads(rim, lensOf("slider", {}, { dispersion: 0, chroma: 1 }));
+    expect(red[0] - rim[0]).toBeCloseTo((plainX - rim[0]) * 1.2, 9);
+    expect(green[1] - rim[1]).toBeCloseTo((plainY - rim[1]) * 1.1, 9);
+    expect(blue).toEqual([plainX, plainY]);
+  });
+
+  it("is off at 0 and below, and holds to LensParams's range above", () => {
+    expect(reads(bent, lensOf("switch", {}, { chroma: 0 }))).toHaveLength(1);
+    expect(reads(bent, lensOf("switch", {}, { chroma: -2 }))).toHaveLength(1);
+    expect(reads(bent, lensOf("switch", {}, { chroma: Number.NaN }))).toHaveLength(1);
+    const most = reads(bent, lensOf("switch", {}, { chroma: 8 }));
+    expect(reads(bent, lensOf("switch", {}, { chroma: 500 }))).toEqual(most);
+  });
+});
+
+describe("a slider's rim, in numbers", () => {
+  const reads = (at: [number, number], lens: GlassThumbLens) => {
+    const sample = vi.fn(ramp);
+    shadeThumbPixel(at[0], at[1], PILL, lens, 1, sample, new Float32Array(4));
+    return sample.mock.calls.map((call) => [call[0], call[1]] as [number, number]);
+  };
+  const look = glassThumbLook("slider");
+  const size = 2 * PILL.hy;
+  /** 2 px inside the left end, on the axis, and 2 px inside the top edge: the same depth. */
+  const end: [number, number] = [PILL.cx - PILL.hx + 2, PILL.cy];
+  const top: [number, number] = [PILL.cx, PILL.cy - PILL.hy + 2];
+
+  it("bends as far inward under the top edge as at an end, each along its own normal", () => {
+    const [, atEnd] = reads(end, lensOf("slider"));
+    const [, atTop] = reads(top, lensOf("slider"));
+    const inward = atEnd[0] - end[0];
+    expect(inward).toBeGreaterThan(0.5);
+    expect(atEnd[1] - end[1]).toBeCloseTo(0, 9);
+    expect(atTop[1] - top[1]).toBeCloseTo(inward, 6);
+    expect(atTop[0] - top[0]).toBeCloseTo(0, 9);
+  });
+
+  it("splits red from blue by the look's dispersion, the short side and the square of the rim's curve", () => {
+    for (const at of [end, top]) {
+      const axis = at === end ? 0 : 1;
+      const [red, green, blue] = reads(at, lensOf("slider"));
+      // The bend is rimBend x size x curve: that gives the curve at this depth.
+      const curve = Math.abs(green[axis] - at[axis]) / (look.rimBend * size);
+      expect(curve).toBeGreaterThan(0.05);
+      expect(curve).toBeLessThan(1);
+      const split = look.dispersion * size * curve * curve;
+      expect(split).toBeGreaterThan(0.01);
+      expect(Math.abs(blue[axis] - red[axis])).toBeCloseTo(2 * split, 9);
+      expect(Math.abs(green[axis] - red[axis])).toBeCloseTo(split, 9);
+    }
+  });
+
+  it("at rest, splits them by a share of how far the body pulls", () => {
+    const resting = lensOf("slider", { lift: 0, alpha: 1 });
+    const [red, green, blue] = reads(end, resting);
+    const pull = Math.abs(green[0] - end[0]);
+    expect(pull).toBeGreaterThan(0.2);
+    expect(Math.abs(blue[0] - red[0])).toBeCloseTo(2 * THUMB_REST_RIM.dispersion * pull, 9);
   });
 });
 

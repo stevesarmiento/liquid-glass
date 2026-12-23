@@ -486,6 +486,8 @@ describe("createGlassNodePainter", () => {
           shape: { cx: 60.3, cy: 40, hx: 25, hy: 16.5, radius: 16.5 },
           lens: thumb,
           viewport: thumbViewport({ left: 35.3, top: 23.5, width: 50, height: 33 }, thumb.look, 2),
+          // What the look's blur is measured against.
+          pixelRatio: 2,
         });
         expect(fakes.thumbCpu.mock.calls[0][0].lens).toBe(thumb);
         // The lens renderer is not used, nor the compositor.

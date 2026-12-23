@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 
+import { DEFAULT_LENS_PARAMS, LENS_PARAM_LIMITS } from "../engine/defaults";
+import { resolveThumbOptics } from "./optics";
 import {
   GLASS_THUMB_LOOK_KEYS,
+  GLASS_THUMB_OPTICS_KEYS,
   THUMB_REST_RIM,
   glassThumbLook,
+  glassThumbOpticsFromLens,
   resolveGlassThumbLook,
   thumbBleed,
   thumbFit,
@@ -30,6 +34,21 @@ const SHARED = {
   shadowOffset: 19,
   shadowBlur: 9,
   shadowWidth: 15,
+  // The library's own lens: off, and a plain ramp once it is turned up.
+  scaleX: 0,
+  scaleY: 0,
+  chroma: 0,
+  glow: 0,
+  edge: 0,
+  blur: 0,
+  depth: 12,
+  dome: 0,
+  splay: 0.78,
+  glowSpread: 0.62,
+  glowExponent: 1.5,
+  edgeExponent: 1.2,
+  specularRotation: 45,
+  maxSlope: 1.4,
 };
 
 /** The documented defaults, written out in full: one per kind and surface. */
@@ -141,6 +160,23 @@ describe("glassThumbLook", () => {
   });
 });
 
+describe("the library's own lens in a default look", () => {
+  it.each(DEFAULTS)("is off for the %s on a %s surface", (kind, appearance) => {
+    const look = glassThumbLook(kind, appearance);
+    for (const key of ["scaleX", "scaleY", "chroma", "glow", "edge", "blur"] as const) {
+      expect(look[key], key).toBe(0);
+    }
+  });
+
+  it("is shaped by the engine's own defaults where the classic thumb has none", () => {
+    const look = glassThumbLook("slider");
+    for (const key of ["splay", "glowSpread", "glowExponent", "edgeExponent", "specularRotation"] as const) {
+      expect(look[key], key).toBe(DEFAULT_LENS_PARAMS[key]);
+    }
+    expect(look.maxSlope).toBe(DEFAULT_LENS_PARAMS.maxSlope);
+  });
+});
+
 describe("THUMB_REST_RIM", () => {
   it("is the resting rim every thumb shares", () => {
     expect(THUMB_REST_RIM).toEqual({ bezel: 15, pull: 1 / 3, falloff: 2.5, dispersion: 0.22 });
@@ -176,6 +212,20 @@ describe("GLASS_THUMB_LOOK_KEYS", () => {
       "shadowOffset",
       "shadowBlur",
       "shadowWidth",
+      "scaleX",
+      "scaleY",
+      "chroma",
+      "glow",
+      "edge",
+      "blur",
+      "depth",
+      "dome",
+      "splay",
+      "glowSpread",
+      "glowExponent",
+      "edgeExponent",
+      "specularRotation",
+      "maxSlope",
     ]);
   });
 
@@ -298,5 +348,77 @@ describe("thumbBleed", () => {
     expect(thumbBleed({ shadowBlur: -9, shadowOffset: -19, hairlineWidth: 0.85 }, 84)).toBe(2);
     expect(thumbBleed({ shadowBlur: -9, shadowOffset: 19, hairlineWidth: 0.85 }, 84)).toBe(19);
     expect(thumbBleed({ shadowBlur: 4, shadowOffset: -19, hairlineWidth: 0.85 }, 84)).toBe(10);
+  });
+});
+
+describe("glassThumbOpticsFromLens", () => {
+  it("picks the settings a look shares with a lens, by name", () => {
+    expect(
+      glassThumbOpticsFromLens({
+        scaleX: 12,
+        scaleY: -8,
+        chroma: 2,
+        glow: 0.4,
+        edge: 0.3,
+        blur: 1.5,
+        depth: 20,
+        dome: 60,
+        splay: 0.5,
+        glowSpread: 0.3,
+        glowExponent: 2,
+        edgeExponent: 0.9,
+        specularRotation: 100,
+        maxSlope: 3,
+      }),
+    ).toEqual({
+      scaleX: 12,
+      scaleY: -8,
+      chroma: 2,
+      glow: 0.4,
+      edge: 0.3,
+      blur: 1.5,
+      depth: 20,
+      dome: 60,
+      splay: 0.5,
+      glowSpread: 0.3,
+      glowExponent: 2,
+      edgeExponent: 0.9,
+      specularRotation: 100,
+      maxSlope: 3,
+    });
+  });
+
+  it("leaves out what the lens does not say, and what is not a thumb's", () => {
+    expect(glassThumbOpticsFromLens({ chroma: 3, width: 40, height: 20, radius: 9, mapSize: 64 })).toEqual({
+      chroma: 3,
+    });
+    expect(glassThumbOpticsFromLens({})).toEqual({});
+    expect(glassThumbOpticsFromLens(null)).toEqual({});
+    expect(glassThumbOpticsFromLens(undefined)).toEqual({});
+  });
+
+  it("ignores values that are not finite numbers", () => {
+    expect(
+      glassThumbOpticsFromLens({
+        scaleX: Number.NaN,
+        scaleY: Number.POSITIVE_INFINITY,
+        chroma: "2" as unknown as number,
+        glow: 0,
+      }),
+    ).toEqual({ glow: 0 });
+  });
+
+  it("names every lens setting of the look, each of them a LensParams field with a limit", () => {
+    expect(GLASS_THUMB_OPTICS_KEYS).toEqual(GLASS_THUMB_LOOK_KEYS.slice(-GLASS_THUMB_OPTICS_KEYS.length));
+    for (const key of GLASS_THUMB_OPTICS_KEYS) expect(LENS_PARAM_LIMITS[key], key).toBeDefined();
+  });
+
+  it("laid over a default look, a default lens's shape leaves the thumb as it was", () => {
+    // Only the amounts turn the lens on: a look that takes a lens's shape settings is still the default.
+    const look = {
+      ...glassThumbLook("switch"),
+      ...glassThumbOpticsFromLens({ splay: 0.3, depth: 30, dome: 50 }),
+    };
+    expect(resolveThumbOptics(look, { hx: 20, hy: 12, radius: 12 })).toBeNull();
   });
 });

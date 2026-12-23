@@ -51,7 +51,7 @@ export interface LocalGlassWebglRenderInput {
   /**
    * Draw the lifted thumb of a switch or a slider instead (see
    * `src/thumb/`). The lens's optics and the engine are not used, only its
-   * box and radius; the output reaches past the lens for the hairline and
+   * box and radius (a thumb's optics are its look's); the output reaches past the lens for the hairline and
    * the shadow (`cssLeft` / `cssTop` say where it starts).
    */
   thumb?: GlassThumbLens;

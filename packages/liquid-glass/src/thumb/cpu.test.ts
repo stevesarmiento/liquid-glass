@@ -165,6 +165,27 @@ describe("shadeThumbPixels", () => {
     expect(mismatches).toBe(0);
   });
 
+  it("draws the library's own lens when the look turns it on, as shadeThumbPixel does", () => {
+    const look = { ...LENS.look, scaleX: 16, scaleY: 12, depth: 18, splay: 0.4, chroma: 2, glow: 1 };
+    const lens: GlassThumbLens = { ...LENS, look };
+    const viewport = thumbViewport(BOX, look, 2);
+    const bytes = shadeThumbPixels(SHAPE, lens, viewport, gradient);
+    const plain = shadeThumbPixels(SHAPE, LENS, viewport, gradient);
+    let mismatches = 0;
+    let changed = 0;
+    for (let y = 0; y < viewport.pixelHeight; y += 1) {
+      for (let x = 0; x < viewport.pixelWidth; x += 1) {
+        const want = expected(viewport, x, y, lens);
+        const got = pixelAt(bytes, viewport, x, y);
+        if (got.some((value, c) => value !== want[c])) mismatches += 1;
+        if (got.some((value, c) => Math.abs(value - pixelAt(plain, viewport, x, y)[c]) > 4)) changed += 1;
+      }
+    }
+    expect(mismatches).toBe(0);
+    // A good part of the face is a different picture from the default look's.
+    expect(changed).toBeGreaterThan(viewport.pixelWidth * viewport.pixelHeight * 0.05);
+  });
+
   it("is opaque glass on the lens, shadow below it and nothing in the corners", () => {
     const viewport = thumbViewport(BOX, LENS.look, 1);
     const bytes = shadeThumbPixels(SHAPE, LENS, viewport, gradient);
@@ -391,6 +412,109 @@ describe("renderThumbCanvas", () => {
     expect(renderThumbCanvas(inputFor(canvas, scene.canvas))).toBe(false);
 
     expect(scene.getImageData).not.toHaveBeenCalled();
+  });
+
+  describe("with a look that asks for a blur", () => {
+    /** A scene that is black on its left half and white on its right. */
+    const split = (width: number, height: number) => {
+      const scene = sceneOf(width, height, [0, 0, 0]);
+      for (let y = 0; y < height; y += 1) {
+        for (let x = width / 2; x < width; x += 1) scene.data.set([255, 255, 255, 255], (y * width + x) * 4);
+      }
+      return scene;
+    };
+    /** A plain look, so a pixel on the face is the scene's colour and little else. */
+    const plain = {
+      ...LENS.look,
+      pinchX: 0,
+      pinchY: 0,
+      squeeze: 0,
+      veil: 0,
+      vivid: 0,
+      shoulderShade: 0,
+      endShade: 0,
+      reflect: 0,
+      shine: 0,
+      sheen: 0,
+    };
+    /** The red byte along the row through the lens's centre, a pixel per CSS px either side of the split. */
+    const row = (blur: number, pixelRatio?: number, density = 2): number[] => {
+      const scene = split(120 * density, 80 * density);
+      const target = targetOf();
+      renderThumbCanvas({
+        ...inputFor(target.canvas, scene.canvas),
+        lens: { ...LENS, look: { ...plain, blur } },
+        pixelRatio,
+      });
+      const [image] = target.putImageData.mock.calls[0];
+      const y = Math.floor((SHAPE.cy - viewport.top) * 2);
+      return [-6, -3, -1, 1, 3, 6].map(
+        (dx) => pixelAt(image.data, viewport, Math.floor((SHAPE.cx + dx - viewport.left) * 2), y)[0],
+      );
+    };
+
+    it("reads the scene sharp at 0", () => {
+      const sharp = row(0, 2);
+      // Black to the left of the split, white to the right, with nothing between.
+      expect(Math.max(...sharp.slice(0, 3))).toBeLessThan(12);
+      expect(Math.min(...sharp.slice(3))).toBeGreaterThan(235);
+    });
+
+    it("softens what is seen through the lens, more for a larger blur", () => {
+      const soft = row(3, 2);
+      // A ramp across the split now, rising all the way.
+      for (let i = 1; i < soft.length; i += 1) expect(soft[i]).toBeGreaterThanOrEqual(soft[i - 1]);
+      expect(soft[2]).toBeGreaterThan(60);
+      expect(soft[3]).toBeLessThan(195);
+      expect(soft[0]).toBeLessThan(12);
+      expect(soft[5]).toBeGreaterThan(235);
+
+      const softer = row(6, 2);
+      expect(softer[1]).toBeGreaterThan(soft[1]);
+      expect(softer[4]).toBeLessThan(soft[4]);
+    });
+
+    it("measures the blur in CSS px: the same softness on a scene of any density", () => {
+      const at2 = row(3, 2, 2);
+      const at1 = row(3, 1, 1);
+      for (let i = 0; i < at2.length; i += 1) expect(Math.abs(at2[i] - at1[i])).toBeLessThan(40);
+      // Without the density the box would be half as wide on the denser scene.
+      const unscaled = row(3, 1, 2);
+      expect(unscaled[2]).toBeLessThan(at2[2] - 8);
+    });
+
+    it("takes a density below 1, or none, as 1", () => {
+      expect(row(3, undefined, 1)).toEqual(row(3, 1, 1));
+      expect(row(3, 0.25, 1)).toEqual(row(3, 1, 1));
+    });
+
+    it("blurs by whole scene pixels: a blur that rounds to none is none", () => {
+      expect(row(0.2, 2)).toEqual(row(0, 2));
+      expect(row(1, 2)).not.toEqual(row(0, 2));
+      // One scene pixel is already a blur: the pixels next to the split take some of the other side.
+      const one = row(1, 1, 1);
+      const sharp = row(0, 1, 1);
+      expect(one[2]).toBeGreaterThan(sharp[2] + 30);
+      expect(one[3]).toBeLessThan(sharp[3] - 10);
+      expect([one[0], one[5]]).toEqual([sharp[0], sharp[5]]);
+    });
+
+    it("holds the blur to the range LensParams gives it", () => {
+      expect(row(-5, 2)).toEqual(row(0, 2));
+      expect(row(Number.NaN, 2)).toEqual(row(0, 2));
+    });
+
+    it("reads the scene once all the same", () => {
+      const scene = split(240, 160);
+      const target = targetOf();
+      renderThumbCanvas({
+        ...inputFor(target.canvas, scene.canvas),
+        lens: { ...LENS, look: { ...plain, blur: 4 } },
+        pixelRatio: 2,
+      });
+      expect(scene.getImageData).toHaveBeenCalledTimes(1);
+      expect(target.putImageData).toHaveBeenCalledTimes(1);
+    });
   });
 
   it.each([

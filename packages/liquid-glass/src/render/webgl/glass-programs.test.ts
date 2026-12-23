@@ -45,10 +45,10 @@ describe("glassUniformNames", () => {
     expect(rect.filter((name) => !merged.includes(name))).toEqual(["u_radius"]);
   });
 
-  it("gives the thumb program 16: the scene's 6, which it shares with the other two, and 10 of its own", () => {
+  it("gives the thumb program 21: the scene's 6, which it shares with the other two, and 15 of its own", () => {
     const thumb = glassUniformNames("thumb");
-    expect(thumb).toHaveLength(16);
-    expect(new Set(thumb).size).toBe(16);
+    expect(thumb).toHaveLength(21);
+    expect(new Set(thumb).size).toBe(21);
     const scene = [
       "u_scene",
       "u_sceneSize",
@@ -71,6 +71,11 @@ describe("glassUniformNames", () => {
       "u_shadow",
       "u_edge",
       "u_rest",
+      "u_opticsMode",
+      "u_optics",
+      "u_opticsDome",
+      "u_opticsLight",
+      "u_opticsLightShape",
     ]);
   });
 });

@@ -3753,6 +3753,26 @@ describe("the thumb program", () => {
       compositor.destroy();
     });
 
+    it("blurs the scene behind a thumb by its look's blur, and by nothing else", async () => {
+      const { compositor, drawKinds } = setup(false);
+      compositor.prepareProgram("thumb");
+      // A lens that asks for a blur: not a thumb's business.
+      const blurryLens = { ...thumbInput().lens, blur: 12 };
+      compositor.register({ canvas: createStub2dCanvas().canvas }).update(thumbInput({ lens: blurryLens }));
+      await microtask();
+      expect(drawKinds).not.toContain("blur");
+      expect(drawKinds[drawKinds.length - 1]).toBe("thumb");
+
+      const soft: GlassThumbLens = { ...thumb, look: { ...thumb.look, blur: 4 } };
+      compositor
+        .register({ canvas: createStub2dCanvas().canvas })
+        .update(thumbInput({ sceneKey: "soft-scene", thumb: soft }));
+      await microtask();
+      expect(drawKinds).toContain("blur");
+      expect(drawKinds[drawKinds.length - 1]).toBe("thumb");
+      compositor.destroy();
+    });
+
     it("says no, without throwing, when the program does not build, and leaves the rest drawing", async () => {
       const { compositor, compile, glassDraws } = setup(false);
       compile.linkOk = false;

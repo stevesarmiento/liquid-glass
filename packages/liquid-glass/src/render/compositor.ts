@@ -44,6 +44,7 @@ import {
 import { glassProgramsSettled, requestGlassProgram, requireGlassProgram } from "./webgl/glass-programs";
 import { pollUntil } from "./webgl/programs";
 import { GLASS_PROGRAM_KINDS, drawProgramKind, type GlassProgramKind } from "./webgl/shaders";
+import { thumbBlur } from "../thumb/optics";
 
 /** The glass programs a compositor builds on its own when builds run in the background. */
 const STARTUP_PROGRAM_KINDS: readonly GlassProgramKind[] = ["rect", "merged"];
@@ -694,7 +695,9 @@ export function createGlassCompositor(options: CreateGlassCompositorOptions = {}
     const { record, input, pixelRatio, sceneW, sceneH } = job;
     // Each instance owns its blurred scene, so the cache check is just "does
     // my texture already hold this content".
-    const blurRadiusPx = input.thumb ? 0 : Math.round(Math.max(0, input.lens.blur) * pixelRatio);
+    // A thumb's blur is its look's (none by default).
+    const blur = input.thumb ? thumbBlur(input.thumb.look) : input.lens.blur;
+    const blurRadiusPx = Math.round(Math.max(0, blur) * pixelRatio);
     const key = {
       sceneKey: input.sceneKey ?? null,
       sceneWidth: sceneW,

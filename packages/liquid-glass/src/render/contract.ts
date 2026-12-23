@@ -168,8 +168,8 @@ export interface WebglGlassDrawInput {
    * Draws the lifted thumb of a switch or a slider instead (see
    * `src/thumb/`): `geometry` is the lens, and `viewport` usually reaches
    * past it for the hairline and the shadow (`thumbBleed`). The displacement
-   * map, the lens optics and the mask mode are not used; pass
-   * `NEUTRAL_DISPLACEMENT_MAP` and a lens with no blur.
+   * map, the lens optics (blur included) and the mask mode are not used: a
+   * thumb's optics are its look's. Pass `NEUTRAL_DISPLACEMENT_MAP`.
    */
   thumb?: GlassThumbLens;
 }

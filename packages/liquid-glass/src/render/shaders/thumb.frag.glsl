@@ -8,6 +8,11 @@
 // Names follow that shader. src/thumb/shade.ts is the same math in
 // TypeScript: keep the two in step.
 //
+// Not ported: opticsAt, the library's own lens (src/thumb/optics.ts has it
+// in TypeScript), which a look can lay over the thumb's bend, and the colour
+// separation along the whole bend. Both are off unless a look turns them on,
+// and the pass then draws exactly what the ported shader does.
+//
 // Coordinates are CSS px in the scene, y down. Functions keep a single
 // return and set every out parameter up front (D3D11's compiler rejects
 // early returns in the distance function).
@@ -48,6 +53,16 @@ uniform vec4 u_shadow;
 uniform vec2 u_edge;
 // The rim's bend at rest: depth (px), pull, falloff, colour split
 uniform vec4 u_rest;
+// 1 when the library's lens is on; the colour separation along the bend
+uniform vec2 u_opticsMode;
+// The library's lens: displacement along x and y (px), depth (px), splay
+uniform vec4 u_optics;
+// Its dome: radius along x and y (0 for a flat ramp), what the slope is multiplied by
+uniform vec4 u_opticsDome;
+// Its light: glow, edge, where the glow starts along the light's axis, over how much it rises
+uniform vec4 u_opticsLight;
+// glow exponent, edge exponent, the light's axis
+uniform vec4 u_opticsLightShape;
 
 out vec4 o_color;
 
@@ -208,7 +223,7 @@ float rimCoverage(float d, float width) {
   return stroke;
 }
 
-// The scene behind the glass at a CSS position.
+// The scene behind the glass at a CSS position (blurred, when the look asks for a blur).
 vec3 sharpAt(vec2 cssPos) {
   vec2 uv = clamp(cssPos / u_sceneSize, 0.0, 1.0) * u_sceneUv.xy + u_sceneUv.zw;
   return textureLod(u_scene, uv, 0.0).rgb;
@@ -258,6 +273,63 @@ float rimPull(float within, float radius) {
   float depth = clamp(within / band, 0.0, 1.0);
   // Past the band the pull is pow(0, falloff) = 0 (falloff >= 0.5): the whole interior.
   return depth < 1.0 ? radius * u_rest.y * pow(1.0 - depth, u_rest.z) : 0.0;
+}
+
+// Same SDF as the engine's roundedRectSdf (src/engine/ts-engine.ts).
+float roundedRectSdf(vec2 p, vec2 halfSize, float radius) {
+  vec2 q = abs(p) - halfSize + radius;
+  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
+}
+
+// The library's own lens at `rel` (px from the lens's centre), for a box of corner radius
+// `radius`: xy is how far the scene is looked up from there (px), z how far towards white its
+// light takes the pixel. What the engine bakes into a displacement map, worked out here.
+vec3 opticsAt(vec2 rel, float radius) {
+  vec2 h = u_box.zw;
+  vec3 result = vec3(0.0);
+  float outer = roundedRectSdf(rel, h, radius);
+  if (outer < 0.0) {
+    vec2 a = abs(rel);
+    vec2 base = clamp(rel / h, -1.0, 1.0);
+    vec2 g = base;
+    if (u_opticsDome.x > 0.0) {
+      vec2 v = min(a, 0.999 * u_opticsDome.xy);
+      g = sign(rel) * (v / sqrt(u_opticsDome.xy * u_opticsDome.xy - v * v)) * u_opticsDome.zw;
+    }
+    if (u_optics.w < 0.999) {
+      // Near an edge the bend turns to face it, keeping its length.
+      float minHalf = max(1.0, min(h.x, h.y));
+      vec2 edge = max(vec2(0.0), 1.0 - (h - a) / minHalf) * (1.0 - u_optics.w);
+      float before = length(g);
+      g *= 1.0 - edge.yx;
+      float after = length(g);
+      if (after > 0.001) {
+        g *= before / after;
+      }
+    }
+    // The displacement falls away over `depth` px in from the edge.
+    float depth = u_optics.z;
+    vec2 innerHalf = max(h - depth, 0.0);
+    float innerRadius = max(0.0, min(radius, min(innerHalf.x, innerHalf.y)));
+    float inner = roundedRectSdf(rel, innerHalf, innerRadius);
+    float invSigma = depth > 0.0 ? 1.0 / (depth * 1.4142135624) : 1e6;
+    // Past 10 tanh is 1 in single precision, and some GPUs overflow working it out.
+    float falloff = 0.5 * (1.0 + tanh(clamp(1.7724538509 * inner * invSigma, -10.0, 10.0)));
+    // A map's byte holds no more than the whole bend either way; a steep dome asks for more.
+    result.xy = -0.5 * clamp(g * falloff, -1.0, 1.0) * u_optics.xy;
+
+    float axis = abs(dot(base, u_opticsLightShape.zw));
+    float light = 0.0;
+    if (u_opticsLight.x > 0.0) {
+      float t = clamp((axis - u_opticsLight.z) / u_opticsLight.w, 0.0, 1.0);
+      light += u_opticsLight.x * pow(t, u_opticsLightShape.x) * falloff;
+    }
+    if (u_opticsLight.y > 0.0) {
+      light += u_opticsLight.y * max(0.0, 1.0 + outer / 3.0) * pow(axis, u_opticsLightShape.y);
+    }
+    result.z = 0.52 * min(1.0, light);
+  }
+  return result;
 }
 
 // On a thumb the whole face catches light. Keep saturated fills vivid through
@@ -347,13 +419,33 @@ vec4 composeThumb(vec2 p) {
       lensShift = -n * u_rim.y * size * lensCurve;
       dispersion = u_rim.z * size * lensCurve * lensCurve;
     }
-    vec2 at = p + mix(bodyShift, lensShift, lift);
+    vec2 shift = mix(bodyShift, lensShift, lift);
+    float light = 0.0;
+    if (u_opticsMode.x > 0.5) {
+      // The library's own lens comes in over the thumb's as the thumb lifts.
+      vec3 ours = opticsAt(p - u_box.xy, r) * lift;
+      shift += ours.xy;
+      light = ours.z;
+    }
+    vec2 at = p + shift;
     float split = mix(u_rest.w * bodyPull, dispersion, lift);
+    bool fringed = !toggle && abs(split) > 0.01;
     vec3 seen;
-    if (!toggle && abs(split) > 0.01) {
+    if (u_opticsMode.y > 0.0) {
+      // Red and green are looked up further along the whole bend than blue.
+      vec2 fringe = fringed ? n * split : vec2(0.0);
+      seen = vec3(
+        sharpAt(p + shift * (1.0 + 0.2 * u_opticsMode.y) - fringe).r,
+        sharpAt(p + shift * (1.0 + 0.1 * u_opticsMode.y)).g,
+        sharpAt(at + fringe).b
+      );
+    } else if (fringed) {
       seen = vec3(sharpAt(at - n * split).r, sharpAt(at).g, sharpAt(at + n * split).b);
     } else {
       seen = sharpAt(at);
+    }
+    if (light > 0.0) {
+      seen = mix(seen, vec3(1.0), light);
     }
     seen = thumbFace(seen, n, within / halfMin, toggle);
     if (toggle && within < 1.2 + u_corner.z) {

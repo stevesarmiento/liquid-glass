@@ -6,7 +6,14 @@
  * `composeThumb` shader constants, the "clear" material and the thumb's
  * growth. Lengths that scale with the lens say so; everything else is a
  * plain factor.
+ *
+ * The settings from `scaleX` on are not ported: they are this library's own
+ * lens (`LensParams`), laid over that look and off by default (see
+ * optics.ts).
  */
+
+import { DEFAULT_LENS_PARAMS } from "../engine/defaults";
+import type { LensParams } from "../engine/types";
 
 export type GlassThumbKind = "switch" | "slider";
 export type GlassThumbAppearance = "light" | "dark";
@@ -71,6 +78,43 @@ export interface GlassThumbLook {
   shadowBlur: number;
   /** The ring's width, px on a lens 84 px tall. */
   shadowWidth: number;
+
+  // The library's own lens, laid over the thumb's. These are `LensParams`
+  // of the same names, with the same units and limits. The first six are
+  // 0 by default, which leaves the thumb exactly as it is without them.
+
+  /**
+   * Displacement of the library's lens along x and y, px: what
+   * `LensParams.scaleX` / `scaleY` are to a glass node. It is added to the
+   * thumb's own bend as the thumb lifts. Negative looks outward. 0 is off.
+   */
+  scaleX: number;
+  scaleY: number;
+  /**
+   * Colour separation: red is looked up 20% further along the whole bend
+   * (the thumb's own and the library's) per unit, green 10%. 0 is off.
+   */
+  chroma: number;
+  /** The diagonal glow of the library's lens. 0 is off. */
+  glow: number;
+  /** Its bright edge. 0 is off. */
+  edge: number;
+  /** Blur of everything seen through the thumb, CSS px. 0 is off. */
+  blur: number;
+  /** How far the library's displacement reaches in from the edge, px. */
+  depth: number;
+  /** Height of the dome the displacement follows, px; 0 for a flat ramp. */
+  dome: number;
+  /** 1 bends straight out from the centre; lower turns the bend to face the nearer edge. */
+  splay: number;
+  /** Width of the glow's band, and the exponents of the glow and of the edge. */
+  glowSpread: number;
+  glowExponent: number;
+  edgeExponent: number;
+  /** Direction of the glow and the edge light, degrees. */
+  specularRotation: number;
+  /** Cap on how steeply the library's displacement may change, px per px: above 1 the image folds. */
+  maxSlope: number;
 }
 
 export type GlassThumbLookKey = keyof GlassThumbLook;
@@ -95,6 +139,28 @@ const SHARED = {
   shadowOffset: 19,
   shadowBlur: 9,
   shadowWidth: 15,
+} as const;
+
+/**
+ * The library's lens over a thumb: off. Turned up, it starts as a plain
+ * magnifying ramp that does not fold (no dome, the engine's own splay and
+ * fold cap).
+ */
+const OPTICS = {
+  scaleX: 0,
+  scaleY: 0,
+  chroma: 0,
+  glow: 0,
+  edge: 0,
+  blur: 0,
+  depth: 12,
+  dome: 0,
+  splay: DEFAULT_LENS_PARAMS.splay,
+  glowSpread: DEFAULT_LENS_PARAMS.glowSpread,
+  glowExponent: DEFAULT_LENS_PARAMS.glowExponent,
+  edgeExponent: DEFAULT_LENS_PARAMS.edgeExponent,
+  specularRotation: DEFAULT_LENS_PARAMS.specularRotation,
+  maxSlope: DEFAULT_LENS_PARAMS.maxSlope,
 } as const;
 
 const LIGHT = {
@@ -124,6 +190,7 @@ export function glassThumbLook(
   const toggle = kind === "switch";
   return {
     ...SHARED,
+    ...OPTICS,
     ...(dark ? DARK : LIGHT),
     ...(toggle ? SWITCH : SLIDER),
     endShade: (dark ? 0.145 : 0.07) * (toggle ? SWITCH_END_SHADE : 1),
@@ -160,9 +227,66 @@ const KEY_ORDER = {
   shadowOffset: 0,
   shadowBlur: 0,
   shadowWidth: 0,
+  scaleX: 0,
+  scaleY: 0,
+  chroma: 0,
+  glow: 0,
+  edge: 0,
+  blur: 0,
+  depth: 0,
+  dome: 0,
+  splay: 0,
+  glowSpread: 0,
+  glowExponent: 0,
+  edgeExponent: 0,
+  specularRotation: 0,
+  maxSlope: 0,
 } satisfies Record<GlassThumbLookKey, 0>;
 
 export const GLASS_THUMB_LOOK_KEYS = Object.keys(KEY_ORDER) as GlassThumbLookKey[];
+
+/**
+ * The settings a thumb's look shares with `LensParams`, under the same names
+ * and in the same units: the library's own lens over the thumb's.
+ */
+export const GLASS_THUMB_OPTICS_KEYS = [
+  "scaleX",
+  "scaleY",
+  "chroma",
+  "glow",
+  "edge",
+  "blur",
+  "depth",
+  "dome",
+  "splay",
+  "glowSpread",
+  "glowExponent",
+  "edgeExponent",
+  "specularRotation",
+  "maxSlope",
+] as const satisfies ReadonlyArray<GlassThumbLookKey & keyof LensParams>;
+
+export type GlassThumbOpticsKey = (typeof GLASS_THUMB_OPTICS_KEYS)[number];
+
+/**
+ * What a glass lens's settings say about a thumb's look: the ones the two
+ * share, where `lens` gives a finite number. Lay the result over a look to
+ * drive a thumb with the settings of a glass node.
+ *
+ * @example
+ * const look = { ...glassThumbLook("switch"), ...glassThumbOpticsFromLens({ scaleX: 12, chroma: 2 }) };
+ */
+export function glassThumbOpticsFromLens(
+  lens: Partial<LensParams> | null | undefined,
+): Partial<Pick<GlassThumbLook, GlassThumbOpticsKey>> {
+  const optics: Partial<Pick<GlassThumbLook, GlassThumbOpticsKey>> = {};
+  if (!lens) return optics;
+  for (const key of GLASS_THUMB_OPTICS_KEYS) {
+    const value = lens[key];
+    if (typeof value === "number" && Number.isFinite(value)) optics[key] = value;
+  }
+  return optics;
+}
 
 /** The default look with `overrides` laid over it; values that are not finite numbers are ignored. */
 export function resolveGlassThumbLook(

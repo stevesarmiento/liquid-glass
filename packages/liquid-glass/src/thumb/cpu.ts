@@ -5,7 +5,9 @@
  * visible one.
  */
 
+import { boxBlurRgba } from "../render/cpu/render-utils";
 import type { GlassThumbLens } from "./look";
+import { resolveThumbOptics, thumbBlur } from "./optics";
 import { shadeThumbPixel, type ThumbSceneSampler, type ThumbShape } from "./shade";
 import type { ThumbViewport } from "./geometry";
 
@@ -62,11 +64,13 @@ export function shadeThumbPixels(
   const pixel = viewport.width / pixelWidth;
   const out = new Uint8ClampedArray(pixelWidth * pixelHeight * 4);
   const shaded = new Float32Array(4);
+  // The library's lens over this box, worked out once for the whole draw.
+  const optics = resolveThumbOptics(lens.look, shape);
   for (let y = 0; y < pixelHeight; y += 1) {
     const cssY = viewport.top + ((y + 0.5) / pixelHeight) * viewport.height;
     for (let x = 0; x < pixelWidth; x += 1) {
       const cssX = viewport.left + ((x + 0.5) / pixelWidth) * viewport.width;
-      shadeThumbPixel(cssX, cssY, shape, lens, pixel, sample, shaded);
+      shadeThumbPixel(cssX, cssY, shape, lens, pixel, sample, shaded, optics);
       const alpha = shaded[3];
       if (alpha <= 0) continue;
       const index = (y * pixelWidth + x) * 4;
@@ -89,6 +93,8 @@ export interface ThumbCanvasRenderInput {
   shape: ThumbShape;
   lens: GlassThumbLens;
   viewport: ThumbViewport;
+  /** Scene pixels per CSS px: what the look's blur is measured against. Default 1. */
+  pixelRatio?: number;
 }
 
 /** Draws the thumb pass into `canvas` on the CPU. False without 2D contexts. */
@@ -102,6 +108,10 @@ export function renderThumbCanvas(input: ThumbCanvasRenderInput): boolean {
     canvas.height = viewport.pixelHeight;
   }
   const pixels = sceneCtx.getImageData(0, 0, scene.width, scene.height);
+  // The look's blur, as the lens renderer blurs: a box of this many scene pixels, on the
+  // bytes just read (the scene canvas itself is kept from draw to draw, sharp).
+  const blurRadius = Math.round(thumbBlur(input.lens.look) * Math.max(1, input.pixelRatio ?? 1));
+  if (blurRadius > 0) boxBlurRgba(pixels.data, scene.width, scene.height, blurRadius);
   const sample = createThumbSceneSampler(
     pixels.data,
     scene.width,
