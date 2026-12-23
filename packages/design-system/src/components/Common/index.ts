@@ -28,6 +28,7 @@ export {
   GLASS_THUMB_OPTICS_KEYS,
   glassThumbLook,
   glassThumbOpticsFromLens,
+  glassThumbTint,
 } from "liquid-glass";
 export type {
   GlassThumbAppearance,
@@ -35,4 +36,5 @@ export type {
   GlassThumbLook,
   GlassThumbLookKey,
   GlassThumbOpticsKey,
+  GlassThumbTint,
 } from "liquid-glass";

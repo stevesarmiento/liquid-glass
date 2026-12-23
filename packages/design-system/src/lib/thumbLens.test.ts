@@ -1,4 +1,10 @@
-import { glassThumbLensRect, glassThumbLook, glassTicker, type GlassNodeOptions } from "liquid-glass";
+import {
+  glassThumbLensRect,
+  glassThumbLook,
+  glassThumbTint,
+  glassTicker,
+  type GlassNodeOptions,
+} from "liquid-glass";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getBackdropImage, peekBackdropImage } from "./backdrop";
@@ -786,6 +792,19 @@ describe("createThumbLens", () => {
     expect(last(updates()).sourceZoom).toBe(1.25);
     lens.show(thumb, lifted, look, { ...scene, zoom: undefined });
     expect(last(updates()).sourceZoom).toBe(1);
+  });
+
+  it("draws the lens under a tint when it is given one, and says nothing of a tint otherwise", () => {
+    const lens = createThumbLens("switch", drawSource);
+    lens.show(thumb, lifted, look, scene);
+    expect(last(updates()).thumb).toEqual({ kind: "switch", lift: 0.5, alpha: 0.5, look });
+    expect("tint" in last(updates()).thumb!).toBe(false);
+    const tint = glassThumbTint("rose");
+    lens.show(thumb, lifted, look, scene, tint);
+    expect(last(updates()).thumb).toEqual({ kind: "switch", lift: 0.5, alpha: 0.5, look, tint });
+    expect(last(updates()).thumb!.tint).toBe(tint);
+    lens.show(thumb, lifted, look, scene, null);
+    expect("tint" in last(updates()).thumb!).toBe(false);
   });
 
   it("draws nothing over a scene with no size", () => {

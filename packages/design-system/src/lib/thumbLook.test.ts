@@ -1,7 +1,7 @@
 import { GLASS_THUMB_LOOK_KEYS, glassThumbLook } from "liquid-glass";
 import { describe, expect, it } from "vitest";
 
-import { resolveThumbLook, surfaceAppearance } from "./thumbLook";
+import { resolveThumbLook, surfaceAppearance, thumbBlurFromSurface } from "./thumbLook";
 
 describe("resolveThumbLook", () => {
   it("has no numbers for the classic look", () => {
@@ -222,5 +222,59 @@ describe("surfaceAppearance", () => {
     ]) {
       expect(surfaceAppearance(color), String(color)).toBe("light");
     }
+  });
+});
+
+describe("thumbBlurFromSurface", () => {
+  it("is the look's blur for a number of px or a px length", () => {
+    expect(thumbBlurFromSurface(4)).toEqual({ blur: 4 });
+    expect(thumbBlurFromSurface(0.5)).toEqual({ blur: 0.5 });
+    expect(thumbBlurFromSurface("6px")).toEqual({ blur: 6 });
+    expect(thumbBlurFromSurface(" 2.5PX ")).toEqual({ blur: 2.5 });
+    expect(thumbBlurFromSurface("3")).toEqual({ blur: 3 });
+    expect(thumbBlurFromSurface(".5px")).toEqual({ blur: 0.5 });
+    expect(thumbBlurFromSurface("+4.px")).toEqual({ blur: 4 });
+  });
+
+  it("is nothing for no blur", () => {
+    for (const none of [
+      undefined,
+      null,
+      0,
+      -3,
+      "0",
+      "0px",
+      "-2px",
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      "",
+    ]) {
+      expect(thumbBlurFromSurface(none), String(none)).toEqual({});
+    }
+  });
+
+  it("is nothing for a length that is not in px", () => {
+    for (const other of [
+      "1rem",
+      "2em",
+      "50%",
+      "calc(1px + 2px)",
+      "var(--blur)",
+      "4 px",
+      "4px 2px",
+      "px",
+      "1e2px",
+    ]) {
+      expect(thumbBlurFromSurface(other), other).toEqual({});
+    }
+  });
+
+  it("lays under a lens's own blur", () => {
+    const look = resolveThumbLook("lens", "switch", "light", {
+      ...thumbBlurFromSurface(4),
+      ...{ blur: 1.5 },
+    });
+    expect(look?.blur).toBe(1.5);
+    expect(resolveThumbLook("lens", "switch", "light", thumbBlurFromSurface("4px"))?.blur).toBe(4);
   });
 });

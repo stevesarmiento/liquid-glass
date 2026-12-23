@@ -8,8 +8,13 @@
 import {
   GLASS_SLIDER_THUMB_MOTION,
   createGlassThumbSliderMachine,
+  glassThumbTint,
   type GlassCanvasSource,
   type GlassThumbLook,
+  type GlassThumbTint,
+  type GlassTint,
+  type GlassTintInput,
+  type GlassTintName,
   type LensParams,
   type GlassThumbSliderFrame,
 } from "liquid-glass";
@@ -45,6 +50,12 @@ export interface SliderLensConfig {
   optics: Partial<LensParams> | undefined;
   /** How much the scene behind the lens is enlarged about it. 1: not at all. */
   sourceZoom: number;
+  /** The control's `glassTint`: over the lens when there is one. */
+  tint: GlassTintName | GlassTintInput | GlassTint | undefined;
+  /** False keeps the lens's shape still: no stretch, no pull past an end. */
+  deformation: boolean;
+  /** False leaves out what follows the thumb's speed. */
+  lag: boolean;
   backdrop: GlassBackdrop | undefined;
   renderer: "auto" | "canvas" | "webgl";
 }
@@ -93,7 +104,11 @@ export function createSliderLensStage(
 ): SliderLensStage {
   const { control, track, fill, face } = elements;
   let config = initial;
-  const machine = createGlassThumbSliderMachine({ reducedMotion: prefersReducedMotion });
+  const machine = createGlassThumbSliderMachine({
+    reducedMotion: prefersReducedMotion,
+    deformation: () => config.deformation,
+    lag: () => config.lag,
+  });
 
   // Layout, in the control's own px.
   let width = 0;
@@ -115,6 +130,7 @@ export function createSliderLensStage(
     "light",
     config.optics,
   ) as GlassThumbLook;
+  let tint: GlassThumbTint | null = glassThumbTint(config.tint);
   let slice: ThumbBackdropSlice | null = null;
   let stopWaiting: () => void = () => undefined;
 
@@ -194,6 +210,7 @@ export function createSliderLensStage(
       surfaceAppearance(surface.background),
       config.optics,
     ) as GlassThumbLook;
+    tint = glassThumbTint(config.tint);
     stopWaiting();
     stopWaiting = whenBackdropReady(surface.backdrop, () => loop.wake());
   };
@@ -237,6 +254,7 @@ export function createSliderLensStage(
         ].join("|"),
         zoom: config.sourceZoom,
       },
+      tint,
     );
     placeBox(face, shown.box);
     const opacity = String(Math.round(shown.faceOpacity * 1000) / 1000);

@@ -15,6 +15,7 @@ import {
   type GlassThumbFrame,
   type GlassThumbKind,
   type GlassThumbLook,
+  type GlassThumbTint,
 } from "liquid-glass";
 
 import {
@@ -151,8 +152,17 @@ export interface ThumbLensShown {
 export interface ThumbLens {
   /** The element the lens is drawn in. Put it inside the control. */
   readonly element: HTMLSpanElement;
-  /** Shows the lens of this frame around the resting thumb at `thumb` (the control's px). */
-  show(thumb: ThumbBox, frame: GlassThumbFrame, look: GlassThumbLook, scene: ThumbLensScene): ThumbLensShown;
+  /**
+   * Shows the lens of this frame around the resting thumb at `thumb` (the
+   * control's px), under `tint` when there is one.
+   */
+  show(
+    thumb: ThumbBox,
+    frame: GlassThumbFrame,
+    look: GlassThumbLook,
+    scene: ThumbLensScene,
+    tint?: GlassThumbTint | null,
+  ): ThumbLensShown;
   /** Has the next `show` draw again although nothing it is given changed. */
   invalidate(): void;
   destroy(): void;
@@ -224,7 +234,7 @@ export function createThumbLens(
 
   return {
     element: node.element,
-    show(thumb, frame, look, scene) {
+    show(thumb, frame, look, scene, tint) {
       const rect = glassThumbLensRect(thumb, frame, kind, look);
       const box = {
         left: thumb.left + rect.x,
@@ -244,7 +254,9 @@ export function createThumbLens(
         sourceHeight: scene.height + scene.pad * 2,
         sourceVersion: scene.version,
         sourceZoom: scene.zoom ?? 1,
-        thumb: { kind, lift: frame.progress, alpha: frame.progress, look },
+        thumb: tint
+          ? { kind, lift: frame.progress, alpha: frame.progress, look, tint }
+          : { kind, lift: frame.progress, alpha: frame.progress, look },
       });
       // Draw in this frame, with the styles written around this call.
       node.flush();

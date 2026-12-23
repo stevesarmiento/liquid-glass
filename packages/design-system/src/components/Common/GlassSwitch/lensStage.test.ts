@@ -3,6 +3,7 @@ import {
   glassCubicBezier,
   glassThumbLensRect,
   glassThumbLook,
+  glassThumbTint,
   glassTicker,
   type GlassCanvasSource,
   type GlassNodeOptions,
@@ -81,6 +82,8 @@ const CONFIG: SwitchLensConfig = {
   look: undefined,
   optics: undefined,
   sourceZoom: 1,
+  tint: undefined,
+  deformation: true,
   backdrop: undefined,
   renderer: "auto",
 };
@@ -1051,6 +1054,91 @@ describe("the control's own lens settings", () => {
     expect(last(updates()).sourceZoom).toBe(0.8);
     s.stage.configure({ ...CONFIG, sourceZoom: 1.3 });
     expect(last(updates()).sourceZoom).toBe(1.3);
+    settle();
+  });
+});
+
+describe("the control's tint", () => {
+  it("draws the lens untinted when it is given none", () => {
+    const s = setup();
+    lift(s);
+    expect("tint" in last(updates()).thumb!).toBe(false);
+  });
+
+  it("goes over the lens, as a thumb draws it", () => {
+    const s = setup({ config: { tint: "rose" } });
+    lift(s);
+    expect(last(updates()).thumb!.tint).toEqual(glassThumbTint("rose"));
+    expect(last(updates()).thumb!.tint!.fill).toEqual([1, 125 / 255, 157 / 255, 0.15]);
+    // The look under it is still the default.
+    expect(last(updates()).thumb!.look).toEqual(glassThumbLook("switch", "light"));
+  });
+
+  it("takes tint settings as well as a name", () => {
+    const s = setup({ config: { tint: { color: "#0000ff", opacity: 0.5, shadowOpacity: 0.14 } } });
+    lift(s);
+    expect(last(updates()).thumb!.tint).toMatchObject({ fill: [0, 0, 1, 0.5], shadowScale: 0.5 });
+  });
+
+  it("draws a new one at once, before any frame, and none again without it", () => {
+    const s = setup();
+    lift(s);
+    const before = updates().length;
+    s.stage.configure({ ...CONFIG, tint: "aqua" });
+    expect(updates().length).toBeGreaterThan(before);
+    expect(last(updates()).thumb!.tint).toEqual(glassThumbTint("aqua"));
+    s.stage.configure({ ...CONFIG, tint: "amber" });
+    expect(last(updates()).thumb!.tint).toEqual(glassThumbTint("amber"));
+    s.stage.configure({ ...CONFIG });
+    expect("tint" in last(updates()).thumb!).toBe(false);
+    settle();
+  });
+});
+
+describe("told not to deform", () => {
+  /** Drags the pressed thumb two travels past the on end and waits. */
+  const pullPast = (s: Setup) => {
+    s.stage.machine.press(10, clock);
+    s.stage.wake();
+    settle();
+    s.stage.machine.drag(10 + 2 * (ON - OFF));
+    s.stage.wake();
+    settle();
+  };
+  const centre = (s: Setup) => box(s.face).left + box(s.face).width / 2;
+
+  it("the thumb stops at the end of the track under a pointer that goes past it", () => {
+    const loose = setup();
+    pullPast(loose);
+    const stiff = setup({ config: { deformation: false } });
+    pullPast(stiff);
+    // The on end's thumb is centred 18 px in from its left edge.
+    expect(centre(stiff)).toBeCloseTo(ON + 18, 1);
+    expect(centre(loose)).toBeGreaterThan(centre(stiff) + 4);
+    // And the lens there is as wide as a lens at rest on the end: nothing stretched it.
+    const still = setup({ checked: true });
+    lift(still);
+    expect(box(stiff.face).width).toBeCloseTo(box(still.face).width, 2);
+    expect(box(loose.face).width).toBeGreaterThan(box(still.face).width + 1);
+    for (const s of [loose, stiff]) {
+      s.stage.machine.release(false, clock);
+      s.stage.wake();
+    }
+    settle();
+  });
+
+  it("follows the prop as it changes", () => {
+    const s = setup();
+    s.stage.configure({ ...CONFIG, deformation: false });
+    pullPast(s);
+    expect(centre(s)).toBeCloseTo(ON + 18, 1);
+    s.stage.configure({ ...CONFIG, deformation: true });
+    s.stage.machine.drag(11 + 2 * (ON - OFF));
+    s.stage.wake();
+    settle();
+    expect(centre(s)).toBeGreaterThan(ON + 18 + 4);
+    s.stage.machine.release(false, clock);
+    s.stage.wake();
     settle();
   });
 });

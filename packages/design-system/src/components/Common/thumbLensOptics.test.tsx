@@ -1,6 +1,6 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { glassThumbLook, glassTicker, type GlassNodeOptions } from "liquid-glass";
+import { glassThumbLook, glassThumbTint, glassTicker, type GlassNodeOptions } from "liquid-glass";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import GlassSlider from "./GlassSlider";
@@ -138,6 +138,41 @@ afterEach(() => {
   resetReducedMotionForTests();
 });
 
+function pointer(element: Element, type: string, clientX: number): void {
+  act(() => {
+    element.dispatchEvent(
+      Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+        clientX,
+        clientY: RECT.top + 10,
+        button: 0,
+        pointerId: 1,
+      }),
+    );
+  });
+}
+
+/** The element of a control that takes the pointer. */
+const grip = (): Element =>
+  host.querySelector('[role="switch"]') ?? host.querySelector('input[type="range"]')!.parentElement!;
+
+/** How wide the lens was drawn in each frame until the control came to rest. */
+function widths(): number[] {
+  const seen: number[] = [];
+  let ran = 0;
+  while (frames.size > 0 && ran < 800) {
+    act(() => {
+      clock += 16;
+      const pending = Array.from(frames.values());
+      frames.clear();
+      for (const callback of pending) callback(clock);
+    });
+    seen.push(drawn().lens!.width!);
+    ran += 1;
+  }
+  expect(frames.size, "the control never came to rest").toBe(0);
+  return seen;
+}
+
 const optics = { scaleX: 14, scaleY: 9, depth: 18, splay: 0.5, chroma: 2, glow: 0.4, edge: 0.2, blur: 1.5 };
 
 describe.each([
@@ -215,5 +250,121 @@ describe.each([
     const html = host.innerHTML.toLowerCase();
     expect(html).not.toContain("glasslens");
     expect(html).not.toContain("glasssourcezoom");
+  });
+
+  it("draws no tint when it is given none", () => {
+    render(<Control active />);
+    settle();
+    expect("tint" in drawn().thumb!).toBe(false);
+  });
+
+  it("tints the lens with glassTint: a name, or tint settings", () => {
+    render(<Control active glassTint="aqua" />);
+    settle();
+    expect(drawn().thumb!.tint).toEqual(glassThumbTint("aqua"));
+    expect(drawn().thumb!.look).toEqual(glassThumbLook(kind, "light"));
+    render(<Control active glassTint={{ color: "#ff0000", opacity: 0.4, saturation: 2 }} />);
+    settle();
+    expect(drawn().thumb!.tint).toMatchObject({ fill: [1, 0, 0, 0.4], saturation: 2 });
+    render(<Control active />);
+    settle();
+    expect("tint" in drawn().thumb!).toBe(false);
+  });
+
+  it("does not run frames for a new glassTint with the same settings", () => {
+    render(<Control active glassTint={{ color: "#ff0000", opacity: 0.4 }} />);
+    settle();
+    render(<Control active glassTint={{ color: "#ff0000", opacity: 0.4 }} />);
+    expect(frames.size).toBe(0);
+    render(<Control active glassTint={{ color: "#ff0000", opacity: 0.5 }} />);
+    expect(frames.size).toBe(1);
+    settle();
+  });
+
+  it("blurs what the lens shows by glassSurfaceBlur, unless glassLens or thumbLook says how much", () => {
+    render(<Control active glassSurfaceBlur={4} />);
+    settle();
+    expect(drawn().thumb!.look).toEqual({ ...glassThumbLook(kind, "light"), blur: 4 });
+    render(<Control active glassSurfaceBlur="6px" />);
+    settle();
+    expect(drawn().thumb!.look.blur).toBe(6);
+    render(<Control active glassSurfaceBlur={4} glassLens={{ blur: 1.5 }} />);
+    settle();
+    expect(drawn().thumb!.look.blur).toBe(1.5);
+    render(<Control active glassSurfaceBlur={4} glassLens={{ blur: 1.5 }} thumbLook={{ blur: 9 }} />);
+    settle();
+    expect(drawn().thumb!.look.blur).toBe(9);
+    render(<Control active glassSurfaceBlur={0} />);
+    settle();
+    expect(drawn().thumb!.look).toEqual(glassThumbLook(kind, "light"));
+  });
+
+  it("stretches the lens that is pulled past an end, unless materialDeformation is false", () => {
+    /** The lens's width under a pointer held far past the end, then let go. */
+    const pulledPast = (): number => {
+      pointer(grip(), "pointerdown", RECT.left + RECT.width / 2);
+      settle();
+      pointer(grip(), "pointermove", RECT.left + 4000);
+      settle();
+      const width = drawn().lens!.width!;
+      pointer(grip(), "pointerup", RECT.left + 4000);
+      settle();
+      return width;
+    };
+    render(<Control />);
+    settle();
+    const loose = pulledPast();
+    render(<Control materialDeformation={false} />);
+    const stiff = pulledPast();
+    expect(loose).toBeGreaterThan(stiff + 1);
+    // And it is back as soon as the prop is.
+    render(<Control materialDeformation />);
+    expect(pulledPast()).toBeGreaterThan(stiff + 1);
+  });
+
+  it("passes none of them on to the DOM", () => {
+    render(
+      <Control active glassSurfaceBlur={4} glassTint="rose" materialDeformation={false} engineMode="ts" />,
+    );
+    settle();
+    const html = host.innerHTML.toLowerCase();
+    for (const name of [
+      "glasssurfaceblur",
+      "glasstint",
+      "materialdeformation",
+      "materiallag",
+      "enginemode",
+    ]) {
+      expect(html).not.toContain(name);
+    }
+  });
+});
+
+describe("GlassSlider, lens look: materialLag", () => {
+  /** How much the lens's width changed while the thumb was dragged across the track, inside its ends. */
+  const swing = (): number => {
+    pointer(grip(), "pointerdown", RECT.left + 40);
+    settle();
+    pointer(grip(), "pointermove", RECT.left + RECT.width - 40);
+    const seen = widths();
+    pointer(grip(), "pointerup", RECT.left + RECT.width - 40);
+    settle();
+    return Math.max(...seen) - Math.min(...seen);
+  };
+
+  it("lets the lens squash with its speed, unless it is false", () => {
+    render(<GlassSlider />);
+    settle();
+    expect(swing()).toBeGreaterThan(1);
+    render(<GlassSlider materialLag={false} />);
+    expect(swing()).toBeCloseTo(0, 6);
+    render(<GlassSlider materialLag />);
+    expect(swing()).toBeGreaterThan(1);
+  });
+
+  it("does not squash it either when materialDeformation is false", () => {
+    render(<GlassSlider materialDeformation={false} />);
+    settle();
+    expect(swing()).toBeCloseTo(0, 6);
   });
 });

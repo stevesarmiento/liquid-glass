@@ -81,3 +81,18 @@ export function surfaceAppearance(color: string | null | undefined): GlassThumbA
   const luminance = 0.2126 * linear(over(r)) + 0.7152 * linear(over(g)) + 0.0722 * linear(over(b));
   return luminance < DARK_BELOW ? "dark" : "light";
 }
+
+/**
+ * A control's `glassSurfaceBlur` as the look's `blur`: px, from a number or
+ * a CSS px length. Nothing for no blur, or for a length that is not in px.
+ * It goes under the control's `glassLens`, whose own `blur` wins.
+ */
+export function thumbBlurFromSurface(surfaceBlur: number | string | null | undefined): { blur?: number } {
+  const px =
+    typeof surfaceBlur === "number"
+      ? surfaceBlur
+      : typeof surfaceBlur === "string" && /^\s*[+-]?(\d+\.?\d*|\.\d+)(px)?\s*$/i.test(surfaceBlur)
+        ? Number.parseFloat(surfaceBlur)
+        : Number.NaN;
+  return Number.isFinite(px) && px > 0 ? { blur: px } : {};
+}

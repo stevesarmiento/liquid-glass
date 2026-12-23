@@ -9,8 +9,13 @@ import {
   GLASS_SWITCH_THUMB_MOTION,
   createGlassThumbSwitchMachine,
   glassCubicBezier,
+  glassThumbTint,
   type GlassCanvasSource,
   type GlassThumbLook,
+  type GlassThumbTint,
+  type GlassTint,
+  type GlassTintInput,
+  type GlassTintName,
   type LensParams,
   type GlassThumbSwitchFrame,
   type GlassThumbSwitchMachine,
@@ -51,6 +56,10 @@ export interface SwitchLensConfig {
   optics: Partial<LensParams> | undefined;
   /** How much the scene behind the lens is enlarged about it. 1: not at all. */
   sourceZoom: number;
+  /** The control's `glassTint`: over the lens when there is one. */
+  tint: GlassTintName | GlassTintInput | GlassTint | undefined;
+  /** False keeps the lens's shape still: no stretch, no pull past an end. */
+  deformation: boolean;
   backdrop: GlassBackdrop | undefined;
   renderer: "auto" | "canvas" | "webgl";
 }
@@ -87,7 +96,10 @@ export function createSwitchLensStage(
 ): SwitchLensStage {
   const { control, track, fill, face, paint } = elements;
   let config = initial;
-  const machine = createGlassThumbSwitchMachine(checked, { reducedMotion: prefersReducedMotion });
+  const machine = createGlassThumbSwitchMachine(checked, {
+    reducedMotion: prefersReducedMotion,
+    deformation: () => config.deformation,
+  });
 
   // Layout, in the control's own px.
   let width = 0;
@@ -103,6 +115,7 @@ export function createSwitchLensStage(
     "light",
     config.optics,
   ) as GlassThumbLook;
+  let tint: GlassThumbTint | null = glassThumbTint(config.tint);
   let slice: ThumbBackdropSlice | null = null;
   let stopWaiting: () => void = () => undefined;
 
@@ -161,6 +174,7 @@ export function createSwitchLensStage(
       surfaceAppearance(surface.background),
       config.optics,
     ) as GlassThumbLook;
+    tint = glassThumbTint(config.tint);
     stopWaiting();
     stopWaiting = whenBackdropReady(surface.backdrop, () => loop.wake());
   };
@@ -192,24 +206,30 @@ export function createSwitchLensStage(
     if (width <= 0 || height <= 0) return;
 
     const reach = pad();
-    const shown = lens.show(restingThumb(), frame, look, {
-      width,
-      height,
-      pad: reach,
-      version: [
-        Math.round(mix * 1000),
-        config.trackColor,
-        config.fillColor,
-        surface.background,
+    const shown = lens.show(
+      restingThumb(),
+      frame,
+      look,
+      {
         width,
         height,
-        reach,
-        config.trackInsetX,
-        config.trackHeight,
-        backdropSliceKey(slice),
-      ].join("|"),
-      zoom: config.sourceZoom,
-    });
+        pad: reach,
+        version: [
+          Math.round(mix * 1000),
+          config.trackColor,
+          config.fillColor,
+          surface.background,
+          width,
+          height,
+          reach,
+          config.trackInsetX,
+          config.trackHeight,
+          backdropSliceKey(slice),
+        ].join("|"),
+        zoom: config.sourceZoom,
+      },
+      tint,
+    );
     placeBox(face, shown.box);
     const outline = `path("${continuousCapsulePath(shown.box.width, shown.box.height)}")`;
     if (outline !== applied.paint) {

@@ -21,6 +21,7 @@ import { GLASS_SWITCH_SIZE_PRESETS } from "../sizes";
 import { useGlobalCssOnce } from "../../../lib/globalCss";
 import { safeReleasePointerCapture, safeSetPointerCapture } from "../../../lib/pointer";
 import { thumbLensGlobalCss } from "../../../lib/thumbLens";
+import { thumbBlurFromSurface } from "../../../lib/thumbLook";
 import useGlassTheme from "../../../hooks/useGlassTheme";
 
 // useLayoutEffect warns during a server render; the stage needs the DOM anyway.
@@ -68,11 +69,11 @@ const GlassSwitchLens = ({
   thumbLook,
   trackColor,
   trackHeight,
-  // The classic look's own tuning: no meaning here, and not for the input.
+  glassSurfaceBlur,
+  glassTint,
+  materialDeformation = true,
+  // The lens has no displacement map for an engine to work out; and not for the input.
   engineMode: _engineMode,
-  glassSurfaceBlur: _glassSurfaceBlur,
-  glassTint: _glassTint,
-  materialDeformation: _materialDeformation,
   ...props
 }: GlassSwitchProps) => {
   useGlobalCssOnce("lgds-thumb-lens", thumbLensGlobalCss);
@@ -121,8 +122,11 @@ const GlassSwitchLens = ({
     trackColor: resolvedTrackColor,
     fillColor: resolvedFillColor,
     look: thumbLook,
-    optics: glassThumbOpticsFromLens(glassLens),
+    // The surface's blur is the lens's, unless `glassLens` gives one of its own.
+    optics: { ...thumbBlurFromSurface(glassSurfaceBlur), ...glassThumbOpticsFromLens(glassLens) },
     sourceZoom: glassSourceZoom ?? 1,
+    tint: glassTint,
+    deformation: materialDeformation,
     backdrop: glassBackdrop,
     // The DOM-clone path has no thumb pass: it draws like "auto".
     renderer: renderer === "canvas" || renderer === "webgl" ? renderer : "auto",

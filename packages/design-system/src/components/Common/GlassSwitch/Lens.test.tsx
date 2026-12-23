@@ -1012,7 +1012,8 @@ describe("GlassSwitch, lens look", () => {
     });
   });
 
-  describe("props that belong to the classic look", () => {
+  describe("props that tune the glass", () => {
+    // (An engine mode means nothing to the lens look; "blue" is no tint's name, so no tint.)
     const classicOnly = {
       engineMode: "ts",
       glassSurfaceBlur: 4,
@@ -1020,7 +1021,7 @@ describe("GlassSwitch, lens look", () => {
       materialDeformation: false,
     } as unknown as Partial<GlassSwitchProps>;
 
-    it("are accepted and go nowhere", () => {
+    it("are accepted and never reach the DOM", () => {
       render(<GlassSwitch {...classicOnly} />);
       const html = host.innerHTML.toLowerCase();
       for (const name of Object.keys(classicOnly)) expect(html).not.toContain(name.toLowerCase());

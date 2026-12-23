@@ -2,6 +2,7 @@ import {
   GLASS_SLIDER_THUMB_MOTION,
   glassThumbLensRect,
   glassThumbLook,
+  glassThumbTint,
   glassTicker,
   type GlassCanvasSource,
   type GlassNodeOptions,
@@ -77,6 +78,9 @@ const CONFIG: SliderLensConfig = {
   look: undefined,
   optics: undefined,
   sourceZoom: 1,
+  tint: undefined,
+  deformation: true,
+  lag: true,
   backdrop: undefined,
   renderer: "auto",
 };
@@ -1226,6 +1230,97 @@ describe("the control's own lens settings", () => {
     expect(last(updates()).sourceZoom).toBe(0.8);
     s.stage.configure({ ...CONFIG, sourceZoom: 1.3 });
     expect(last(updates()).sourceZoom).toBe(1.3);
+    settle();
+  });
+});
+
+describe("the control's tint", () => {
+  it("draws the lens untinted when it is given none", () => {
+    const s = setup({ fraction: 0.5 });
+    s.stage.hold(true, clock);
+    settle();
+    expect("tint" in last(updates()).thumb!).toBe(false);
+  });
+
+  it("goes over the lens, as a thumb draws it", () => {
+    const s = setup({ fraction: 0.5, config: { tint: "rose" } });
+    s.stage.hold(true, clock);
+    settle();
+    expect(last(updates()).thumb!.tint).toEqual(glassThumbTint("rose"));
+    expect(last(updates()).thumb!.tint!.fill).toEqual([1, 125 / 255, 157 / 255, 0.15]);
+    expect(last(updates()).thumb!.look).toEqual(glassThumbLook("slider", "light"));
+  });
+
+  it("draws a new one at once, before any frame, and none again without it", () => {
+    const s = setup({ fraction: 0.5 });
+    s.stage.hold(true, clock);
+    settle();
+    const before = updates().length;
+    s.stage.configure({ ...CONFIG, tint: { color: "#0000ff", opacity: 0.5 } });
+    expect(updates().length).toBeGreaterThan(before);
+    expect(last(updates()).thumb!.tint).toMatchObject({ fill: [0, 0, 1, 0.5] });
+    s.stage.configure({ ...CONFIG });
+    expect("tint" in last(updates()).thumb!).toBe(false);
+    settle();
+  });
+});
+
+describe("told not to deform, or not to lag", () => {
+  /** Presses at `from` px and drags `distance` px further, past an end. */
+  const pull = (s: Setup, from: number, distance: number): void => {
+    expect(s.stage.press(at(from), clock)).toBeNull();
+    const next = s.stage.drag(at(from + distance));
+    s.stage.setFraction(next!);
+    settle();
+  };
+  /** The widest and the narrowest the lens gets while the held thumb is thrown along the track. */
+  const widths = (config: Partial<SliderLensConfig>) => {
+    const s = setup({ fraction: 0.2, config });
+    s.stage.hold(true, clock);
+    settle();
+    const rest = box(s.face).width;
+    s.stage.setFraction(0.9);
+    const seen: number[] = [];
+    for (let i = 0; i < 90; i += 1) {
+      frame();
+      seen.push(box(s.face).width);
+    }
+    settle();
+    return { rest, widest: Math.max(...seen), narrowest: Math.min(...seen) };
+  };
+
+  it("the lens keeps its shape while the thumb is thrown along the track", () => {
+    const loose = widths({});
+    expect(loose.widest).toBeGreaterThan(loose.rest + 1);
+    for (const config of [{ deformation: false }, { lag: false }, { deformation: false, lag: false }]) {
+      const stiff = widths(config);
+      expect(stiff.rest).toBeCloseTo(loose.rest, 3);
+      expect(stiff.widest).toBeCloseTo(stiff.rest, 3);
+      expect(stiff.narrowest).toBeCloseTo(stiff.rest, 3);
+    }
+  });
+
+  it("without deformation the track is not pulled past its end; without lag it still is", () => {
+    const stiff = setup({ fraction: 1, config: { deformation: false } });
+    pull(stiff, 200, 60);
+    expect(trackOf(stiff)).toEqual(RESTING_TRACK);
+    const lagless = setup({ fraction: 1, config: { lag: false } });
+    pull(lagless, 200, 60);
+    expect(trackOf(lagless).right).toBeLessThan(20);
+    for (const s of [stiff, lagless]) s.stage.release(clock);
+    settle();
+  });
+
+  it("follows the props as they change", () => {
+    const s = setup({ fraction: 1 });
+    s.stage.configure({ ...CONFIG, deformation: false });
+    pull(s, 200, 60);
+    expect(trackOf(s)).toEqual(RESTING_TRACK);
+    s.stage.configure({ ...CONFIG });
+    s.stage.drag(at(261));
+    settle();
+    expect(trackOf(s).right).toBeLessThan(20);
+    s.stage.release(clock);
     settle();
   });
 });
