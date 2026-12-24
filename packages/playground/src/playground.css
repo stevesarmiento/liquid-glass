@@ -1450,23 +1450,6 @@ canvas {
   min-height: 132px;
   padding: 18px;
 }
-.modalPreviewButton,
-.modalConfirmButton {
-  min-height: 38px;
-  padding: 0 16px;
-  color: #ffffff;
-  background: #1a88f8;
-  border: 0;
-  border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(26, 136, 248, 0.24);
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 720;
-}
-.modalPreviewButton:active,
-.modalConfirmButton:active {
-  transform: scale(0.97);
-}
 .modalPreviewBody {
   display: grid;
   gap: 12px;

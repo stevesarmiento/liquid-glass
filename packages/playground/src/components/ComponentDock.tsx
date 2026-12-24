@@ -35,9 +35,9 @@ interface ComponentDockProps {
   sliderValue: number;
   /** Global source zoom for previews (Global section; 1 = off). */
   sourceZoom: number;
-  /** The stage lens settings the person has moved: what the lens-look switch and slider take. */
+  /** The stage lens settings the person has moved: what the components take over their own look. */
   movedLensKeys: ReadonlySet<keyof LensParams>;
-  /** The tint for the lens-look switch and slider: undefined until a tint control is moved. */
+  /** The tint laid over the components' own look: undefined until a tint control is moved. */
   thumbTint: ComponentProps<typeof GlassSlider>["glassTint"];
   visibility: ComponentVisibility;
 }
@@ -82,13 +82,13 @@ export const ComponentDock = memo(function ComponentDock({
       pickLensOptics(forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 }), movedLensKeys),
     [lens, movedLensKeys],
   );
-  const buttonLens = useMemo<Partial<LensParams>>(
-    () => forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 }),
-    [lens],
-  );
-  const dropdownLens = useMemo<Partial<LensParams>>(
-    () => forwardLensOptics(lens, { depth: 16, dome: 60, blur: 3, mapSize: 256 }),
-    [lens],
+  // The button, the dropdown and the modal draw the glass look, and take the
+  // stage's settings the same way: only what was moved, over the look as it ships.
+  const buttonLens = thumbLens;
+  const dropdownLens = useMemo<Partial<LensParams> | undefined>(
+    () =>
+      pickLensOptics(forwardLensOptics(lens, { depth: 16, dome: 60, blur: 3, mapSize: 256 }), movedLensKeys),
+    [lens, movedLensKeys],
   );
 
   if (visiblePreviewCount === 0) return null;
@@ -147,7 +147,7 @@ export const ComponentDock = memo(function ComponentDock({
               glassBackdrop={{ image: backgroundUrl, anchor: containerRef }}
               glassLens={buttonLens}
               glassSurfaceBlur={0}
-              glassTint={glassTint}
+              glassTint={thumbTint}
               key={buttonSize}
               pressHighlight={pressHighlight}
               renderer={renderer}
@@ -166,7 +166,7 @@ export const ComponentDock = memo(function ComponentDock({
             gap={dropdownGap}
             glassBackdrop={{ image: backgroundUrl, anchor: containerRef }}
             glassLens={dropdownLens}
-            glassTint={glassTint}
+            glassTint={thumbTint}
             items={DROPDOWN_PREVIEW_ITEMS}
             label="Open dropdown menu"
             pressHighlight={pressHighlight}
@@ -179,7 +179,7 @@ export const ComponentDock = memo(function ComponentDock({
             engineMode={engineMode}
             glassBackdrop={{ image: backgroundUrl, anchor: containerRef }}
             glassSurfaceBlur={0}
-            glassTint={glassTint}
+            glassTint={thumbTint}
             onClick={onModalOpen}
             pressHighlight={pressHighlight}
             renderer={renderer}

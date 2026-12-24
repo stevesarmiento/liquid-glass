@@ -245,9 +245,10 @@ export default function App() {
 
       <GlassPreviewModal
         engineMode={engineMode}
-        glassTint={glassTint}
+        glassTint={tintMoved ? glassTint : undefined}
         isVisible={isModalVisible}
         lens={lens}
+        movedLensKeys={movedLensKeys}
         onClose={closeModal}
         renderer={INITIAL_RENDERER}
       />
