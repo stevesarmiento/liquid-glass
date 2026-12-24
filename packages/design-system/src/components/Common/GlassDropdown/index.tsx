@@ -1422,8 +1422,10 @@ const GlassDropdown = ({
           "--lgds-dropdown-tint-border": resolvedTint.border,
           "--lgds-dropdown-tint-shadow": resolvedTint.shadow,
           "--lgds-dropdown-saturation": resolvedTint.saturation,
-          // The glass look reads its text's colour here, to be light glass or dark.
-          ...(surfaceLooks ? { color: "var(--lgds-dropdown-text)" } : null)
+          // The glass look reads its text's colour here, to be light glass or dark; and its glass
+          // lies under everything in the dropdown, so a menu that is out is lifted whole over
+          // what is beside it (another dropdown's button).
+          ...(surfaceLooks ? { color: "var(--lgds-dropdown-text)", zIndex: menuVisible ? 5 : undefined } : null)
         } as CSSProperties
       }
     >

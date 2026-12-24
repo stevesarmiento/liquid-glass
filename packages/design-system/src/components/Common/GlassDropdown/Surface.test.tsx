@@ -2019,6 +2019,19 @@ describe("GlassDropdown, glass look", () => {
       await flushTimers();
     });
 
+    it("lifts the whole dropdown over its neighbours while the menu is out, and not at rest", async () => {
+      render();
+      const root = trigger().parentElement as HTMLElement;
+      expect(root.style.zIndex).toBe("");
+      click(trigger());
+      expect(root.style.zIndex).toBe("5");
+      key(menu(), "keydown", "Escape");
+      // Still out while it closes.
+      expect(root.style.zIndex).toBe("5");
+      await flushTimers(400);
+      expect(root.style.zIndex).toBe("");
+    });
+
     it("a drag on the menu's own padding moves nothing: there is no lens to deform, and no row under it", () => {
       render();
       click(trigger());
