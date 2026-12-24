@@ -212,3 +212,50 @@
   background: transparent;
   border: 0;
 }
+
+/* The surfaces of one column, one under the other. Its height is the room an
+   open menu takes, so both columns stay level whatever is in them. */
+.lookSurfaces {
+  display: grid;
+  gap: 18px;
+  align-content: start;
+  justify-items: center;
+  min-width: 240px;
+  min-height: 260px;
+}
+
+/* Where the dialogs open: the stage, not the page, so the panel stays in reach.
+   (Containing the layout makes this the box their fixed positioning fills.) */
+.lookDialogs {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  contain: layout;
+}
+
+.lookDialogs > * {
+  pointer-events: auto;
+}
+
+.lookDialogText {
+  margin: 0;
+}
+
+/* A choice of the look that is not a number: its name over its picker. */
+.lookChoice {
+  display: grid;
+  gap: 4px;
+}
+
+.lookChoices {
+  width: fit-content;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12);
+}
+
+.lookRow input:disabled {
+  opacity: 0.4;
+}
+
+.lookPanel p.lookNote {
+  font-size: 12px;
+}
