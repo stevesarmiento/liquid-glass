@@ -85,7 +85,7 @@ const MATERIAL_ROWS: PropRow[] = [
     name: "useGlassPress",
     type: "(options?: GlassPressOptions) => GlassPress",
     description:
-      "The glass press state machine: pressed state with a post-release hold (holdMs, default 320ms), a press tween (progress 0..1, ease-out cubic, reduced-motion aware), spreadable handlers with pointer-capture safety and Space/Enter parity, imperative press/holdRelease/releaseIfIdle/cancel for custom gestures, and boostLens for progress-scaled optics (scale ×1.15, +0.45 glow by default). In the design system, GlassButton and GlassDropdown press with holdMs 70 and a 180ms release tween; GlassSwitch keeps the 320ms hold and additionally scales the lens size while active (width ×1.5, height ×1.85 — a geometry boost, distinct from boostLens's optics boost).",
+      "The glass press state machine: pressed state with a post-release hold (holdMs, default 320ms), a press tween (progress 0..1, ease-out cubic, reduced-motion aware), spreadable handlers with pointer-capture safety and Space/Enter parity, imperative press/holdRelease/releaseIfIdle/cancel for custom gestures, and boostLens for progress-scaled optics (scale ×1.15, +0.45 glow by default). In the design system's classic looks (surfaceLook=\"classic\", thumbLook=\"classic\"), GlassButton and GlassDropdown press with holdMs 70 and a 180ms release tween; GlassSwitch keeps the 320ms hold and additionally scales the lens size while active (width ×1.5, height ×1.85 — a geometry boost, distinct from boostLens's optics boost).",
   },
   {
     name: "useGlassDeformation",
@@ -255,8 +255,10 @@ export default function ReactPage() {
         <p>
           The interaction physics of the glass material — how it presses, deforms, and lights up —
           are public, composable hooks, the same way the displacement math is the shared engine.
-          Design-system components (GlassButton, GlassSwitch, GlassSlider) are built from these;
-          any custom surface can compose the same feel.
+          The classic looks of the design-system components (GlassButton, GlassSwitch,
+          GlassSlider) are built from these; any custom surface can compose the same feel. Their
+          default looks run on motion machines of their own in liquid-glass, such as
+          createGlassSurfacePressMachine for a pressed body of glass.
         </p>
         <PropsTable rows={MATERIAL_ROWS} />
       </div>
