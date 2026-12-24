@@ -9,6 +9,7 @@ import type {
   LiquidGlassEngineMode
 } from "liquid-glass";
 import type { GlassTone } from "liquid-glass/react";
+import type { GlassSurfaceLookProp } from "../../../lib/surfaceLook";
 
 export type GlassModalGlassSettings = {
   /**
@@ -74,6 +75,21 @@ export type GlassModalProps = {
   style?: CSSProperties;
   /** Scales the modal back visually for stacked modal states. */
   stackedOffset?: boolean | number;
+  /**
+   * How the modal looks. "glass" (the default) is one body of floating
+   * glass (frosted, bent at the rim, lit, with a hairline and a deep
+   * shadow) that springs up as it opens. A settings object is that look
+   * with numbers replaced (see `GlassSurfaceLookOptions`). "classic" is the
+   * modal as it was before: a clear panel over a displacement map.
+   *
+   * In the glass look light or dark glass follows the text's colour, the
+   * glass looks through `glassDrawSource` (by default the backgrounds of
+   * the page, under the scrim), `glassLens` and `glassSettings.lens` layer
+   * the library's lens over the look (only what they name; `radius` is the
+   * corner radius), the tint lays over the glass when one is given, and
+   * `glassSource`, `glassSurfaceTone` and `engineMode` do nothing.
+   */
+  surfaceLook?: GlassSurfaceLookProp;
   /** Modal width. */
   width?: CSSProperties["width"];
 };

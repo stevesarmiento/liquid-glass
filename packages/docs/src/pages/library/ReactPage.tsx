@@ -85,13 +85,13 @@ const MATERIAL_ROWS: PropRow[] = [
     name: "useGlassPress",
     type: "(options?: GlassPressOptions) => GlassPress",
     description:
-      "The glass press state machine: pressed state with a post-release hold (holdMs, default 320ms), a rAF press tween (progress 0..1, ease-out cubic, reduced-motion aware), spreadable handlers with pointer-capture safety and Space/Enter parity, imperative press/holdRelease/releaseIfIdle/cancel for custom gestures, and boostLens for progress-scaled optics (scale ×1.15, +0.45 glow by default). In the design system, GlassButton and GlassDropdown press with holdMs 70 and a 180ms release tween; GlassSwitch keeps the 320ms hold and additionally scales the lens size while active (width ×1.35, height ×1.85 — a geometry boost, distinct from boostLens's optics boost).",
+      "The glass press state machine: pressed state with a post-release hold (holdMs, default 320ms), a press tween (progress 0..1, ease-out cubic, reduced-motion aware), spreadable handlers with pointer-capture safety and Space/Enter parity, imperative press/holdRelease/releaseIfIdle/cancel for custom gestures, and boostLens for progress-scaled optics (scale ×1.15, +0.45 glow by default). In the design system's classic looks (surfaceLook=\"classic\", thumbLook=\"classic\"), GlassButton and GlassDropdown press with holdMs 70 and a 180ms release tween; GlassSwitch keeps the 320ms hold and additionally scales the lens size while active (width ×1.5, height ×1.85 — a geometry boost, distinct from boostLens's optics boost).",
   },
   {
     name: "useGlassDeformation",
     type: "(ref, options?: GlassDeformationOptions) => GlassDeformationHandle",
     description:
-      "Imperative material-deformation driver: a damped spring per rAF writes transform/transform-origin directly on the target — zero React state per frame. setPull(px, velocity?) tracks with a stiff spring (600/38) through a rubberband curve; release() bounces back underdamped (380/16); cancel() clears immediately. mode \"pull\" stretches away from an edge anchor with cross-axis volume conservation; mode \"press\" compresses around the center (a press squish). Honors prefers-reduced-motion and cleans up on unmount.",
+      "Imperative material-deformation driver: a damped spring, stepped on the shared frame loop, writes transform/transform-origin directly on the target — zero React state per frame. setPull(px, velocity?) tracks with a stiff spring (972/60.2, no overshoot) through a rubberband curve; release() bounces back underdamped (447/18.6); cancel() clears immediately. mode \"pull\" stretches away from an edge anchor with cross-axis volume conservation; mode \"press\" compresses around the center (a press squish). Honors prefers-reduced-motion and cleans up on unmount.",
   },
   {
     name: "useGlassHoverTint",
@@ -106,10 +106,22 @@ const MATERIAL_ROWS: PropRow[] = [
       "Optional press visual layer: an overexposure bloom plus a cursor-following light as one absolutely-positioned child. Opacity rides the progress prop inline, so it shares the press tween's easing. Pair with updateGlassPointerLight(el, event) to feed the cursor position as CSS vars with zero re-renders.",
   },
   {
+    name: "glassTicker",
+    type: "{ add({ motion?, read?, draw? }) => leave; once(phase, fn) => cancel }",
+    description:
+      "The one frame loop every glass animation shares: each frame runs every subscriber's motion pass (advance springs and tweens), then every read pass (measure the DOM), then every draw pass (write styles, draw canvases) — one requestAnimationFrame per frame however many controls are moving. It stops asking for frames when the last subscriber leaves.",
+  },
+  {
+    name: "motion machines",
+    type: "pure utilities",
+    description:
+      "The state behind the hooks, free of React and the DOM, for controls that are not React components: createGlassPressMachine, createGlassPressTween, boostGlassLens, createGlassDeformationMachine, computeDeformationTransform, createGlassGrabMachine, computeGrabTransform; and the arithmetic of the sliding controls — trackPointer, sliderPercent, snapSliderValue, sliderValueAt, createGlassSwitchGesture, switchCheckedAt. Every tuning number, the design-system controls' included, is in glassMotion.",
+  },
+  {
     name: "createSpring / rubberband",
     type: "pure utilities",
     description:
-      "The physics underneath: a semi-implicit-Euler damped spring (sub-stepped, background-tab safe) and the iOS-style diminishing-returns pull curve. Also exported from the package root.",
+      "The physics underneath: a damped spring that follows the exact solution of the oscillator — the same motion at 60 and 120Hz and through dropped frames, background-tab safe — and the iOS-style diminishing-returns pull curve. Also exported from the package root.",
   },
 ];
 
@@ -175,11 +187,11 @@ export function GlassChip() {
       {...press.handlers}
       onPointerDown={(event) => {
         press.handlers.onPointerDown(event);
-        squish.setPull(14); // springs in stiff (600/38)...
+        squish.setPull(14); // springs in stiff (972/60.2)...
       }}
       onPointerUp={(event) => {
         press.handlers.onPointerUp(event);
-        squish.release(); // ...and bounces back underdamped (380/16)
+        squish.release(); // ...and bounces back underdamped (447/18.6)
       }}
       onPointerMove={(event) => updateGlassPointerLight(event.currentTarget, event)}
       onPointerEnter={() => setHovered(true)}
@@ -243,8 +255,10 @@ export default function ReactPage() {
         <p>
           The interaction physics of the glass material — how it presses, deforms, and lights up —
           are public, composable hooks, the same way the displacement math is the shared engine.
-          Design-system components (GlassButton, GlassSwitch, GlassSlider) are built from these;
-          any custom surface can compose the same feel.
+          The classic looks of the design-system components (GlassButton, GlassSwitch,
+          GlassSlider) are built from these; any custom surface can compose the same feel. Their
+          default looks run on motion machines of their own in liquid-glass, such as
+          createGlassSurfacePressMachine for a pressed body of glass.
         </p>
         <PropsTable rows={MATERIAL_ROWS} />
       </div>

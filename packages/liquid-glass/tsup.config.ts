@@ -17,5 +17,8 @@ export default defineConfig([
     // "#wasm" is a package.json subpath import that must survive bundling so
     // consumers' bundlers resolve the wasm-pack glue (and its wasm asset).
     external: ["react", "react-dom", "#wasm"],
+    // The shaders are `.glsl` files imported as text (`./x.glsl?raw`, which
+    // Vite understands by itself); here they are inlined as strings.
+    loader: { ".glsl": "text" },
   },
 ]);

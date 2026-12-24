@@ -1,4 +1,4 @@
-import { useRef, type ReactNode, type RefObject } from "react";
+import { useRef, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { GlassButton, GLASS_BUTTON_SIZE_PRESETS, type GlassButtonBackdrop } from "@liquid-glass/design-system";
 import styled from "styled-components";
 
@@ -10,20 +10,28 @@ const BACKDROP_IMAGE = "/images/rinaldo-armida.jpg";
 
 const PROP_ROWS: PropRow[] = [
   { name: "children", type: "ReactNode", description: "Button label content." },
-  { name: "variant", type: '"glass" | "tinted" | "ghost"', defaultValue: '"glass"', description: "Glass tint of the material — the button has no CSS face of its own. glass = frosty white tint, tinted = theme-accent tint, ghost = fully clear (the backdrop refracts through untinted). An explicit glassTint prop overrides the variant tint." },
-  { name: "size", type: '"sm" | "md" | "lg" | "xl"', defaultValue: '"md"', description: "Preset size for the button geometry and resting lens optics." },
+  { name: "variant", type: '"glass" | "tinted" | "ghost"', defaultValue: '"glass"', description: "The material of the glass; the button has no CSS face of its own. With the glass look: glass = regular glass (frosted and toned), ghost = clear glass (neither, and colours split at its rim), tinted = regular glass under the theme accent. With the classic look: a tint. glass = frosty white, tinted = theme accent, ghost = fully clear; an explicit glassTint replaces it." },
+  { name: "size", type: '"sm" | "md" | "lg" | "xl"', defaultValue: '"md"', description: "Preset size for the button geometry: height, padding, font size and corner radius. The presets' lens optics are the classic look's." },
   { name: "fullWidth", type: "boolean", defaultValue: "false", description: "Stretches the button to fill its container width." },
-  { name: "loading", type: "boolean", defaultValue: "false", description: "Shows a spinner, sets aria-busy, and ignores activation while pending. Refraction is paused so the spinner stays readable." },
-  { name: "disabled", type: "boolean", defaultValue: "false", description: "Disables the button. The glass surface stays but is dimmed, and refraction is turned off to save work." },
+  { name: "loading", type: "boolean", defaultValue: "false", description: "Shows a spinner, sets aria-busy, and ignores activation while pending; the glass takes no press meanwhile. With the classic look refraction is also paused so the spinner stays readable." },
+  { name: "disabled", type: "boolean", defaultValue: "false", description: "Disables the button. The glass stays but is dimmed, and takes no press. With the classic look refraction is also turned off to save work." },
   { name: "type", type: '"button" | "submit" | "reset"', defaultValue: '"button"', description: "Native button type." },
   { name: "onClick", type: "MouseEventHandler<HTMLButtonElement>", description: "Native click handler. Ignored while loading." },
-  { name: "active", type: "boolean", description: "Holds the pressed optics boost for demos or externally controlled interactions." },
-  { name: "glassBackdrop", type: "{ image: string; anchor?: RefObject<HTMLElement | null> }", description: "Same-origin image painted into the refraction source with CSS background-size: cover semantics against the anchor element (default: the button's offsetParent), translated so the button refracts exactly the slice visually behind it. Forces the pixel renderer (WebGL, CPU canvas fallback) when renderer is auto." },
-  { name: "glassLens", type: "Partial<LensParams>", description: "Glass lens tuning for the always-on face node. Pressing boosts scaleX/scaleY and glow on top of these resting optics." },
-  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Dynamic tint forwarded to the glass face node." },
-  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Frosted background blur in px for the glass face surface." },
-  { name: "engineMode", type: "LiquidGlassEngineMode", defaultValue: '"auto"', description: "Engine mode forwarded to liquid-glass." },
-  { name: "renderer", type: "GlassRendererMode", description: "Renderer mode forwarded to liquid-glass. Explicit values are honored even with glassBackdrop (note: the svg renderer cannot paint the backdrop image)." },
+  { name: "active", type: "boolean", description: "Holds the press for demos or externally controlled interactions: the body stays grown and lit (classic look: the pressed optics boost)." },
+  {
+    name: "surfaceLook",
+    type: '"glass" | "classic" | GlassSurfaceLookOptions',
+    defaultValue: '"glass"',
+    description:
+      "How the button looks. \"glass\": one body of glass, frosted, bent at the rim and lit, with a hairline and a shadow, that grows, lights up and is pulled toward the pointer while pressed. A settings object is that look with numbers replaced (every number is listed on GlassSurfaceLook), plus material (\"regular\" | \"clear\"), appearance (\"light\" | \"dark\") and tintAmount (0..1, default 0.5). \"classic\" is the button as it was before: a clear pill over a displacement map.",
+  },
+  { name: "glassBackdrop", type: "{ image: string; anchor?: RefObject<HTMLElement | null> }", description: "The image the glass looks through: a same-origin image placed with CSS background-size: cover semantics against the anchor element (default: the button's offsetParent), so the button shows exactly the slice visually behind it. Without it the button uses the first opaque background colour up the tree and an ancestor's CSS background image. With the classic look it forces the pixel renderer (WebGL, CPU canvas fallback) when renderer is auto." },
+  { name: "glassLens", type: "Partial<LensParams>", description: "With the glass look: the library's own lens over the look (scaleX, scaleY, depth, dome, splay, maxSlope, chroma, glow, edge, blur; all off until set), and radius, the corner radius. With the classic look: full lens tuning for the face node; pressing boosts scaleX/scaleY and glow on top of these resting optics." },
+  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "A tint over the glass: a name (\"aqua\"), your own colours, or a resolved tint. With the glass look it lies over the variant's material; with the classic look it replaces the variant's tint." },
+  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Blurs what shows through the glass, in px. With the glass look it is added to the frost, and glassLens.blur and surfaceLook.blur take precedence over it." },
+  { name: "pressHighlight", type: '"natural" | "additive"', defaultValue: '"natural"', description: "Classic look only: \"additive\" adds an overexposure bloom to the press. In the glass look a press lights the glass itself." },
+  { name: "engineMode", type: "LiquidGlassEngineMode", defaultValue: '"auto"', description: "Classic look only: the engine that builds its displacement map. The glass look has no map." },
+  { name: "renderer", type: "GlassRendererMode", description: "Renderer mode forwarded to liquid-glass. With the glass look \"canvas\" and \"webgl\" are honored and anything else draws like \"auto\". With the classic look explicit values are honored even with glassBackdrop (note: the svg renderer cannot paint the backdrop image)." },
 ];
 
 const Stack = styled.div`
@@ -81,6 +89,24 @@ const BackdropPanel = styled.div`
   border-radius: 8px;
 `;
 
+const LookScene = styled.div`
+  display: flex;
+  align-items: center;
+  justify-content: space-evenly;
+  gap: 26px;
+  flex-wrap: wrap;
+  min-height: 220px;
+  padding: 24px;
+  /* The buttons find this picture themselves and look through it. */
+  background-image: url(${BACKDROP_IMAGE});
+  background-position: center;
+  background-size: cover;
+  border-radius: 8px;
+`;
+
+/** A dark label: the glass under it is then light glass. */
+const DARK_LABEL = { "--lgds-button-text": "#111827" } as CSSProperties;
+
 /**
  * Image preview panel: owns the anchor ref and hands children a ready-made
  * glassBackdrop wired to it, so each button refracts the exact slice of the
@@ -104,14 +130,20 @@ export default function GlassButtonPage() {
     <Stack>
       <div>
         <h1>Glass Button</h1>
-        <p>Native button whose face is always-on glass: the lens is the surface, not a press effect.</p>
+        <p>Native button that is one body of glass: the glass is the surface, not a press effect.</p>
         <p>
-          The face renders single-lens glass through the library's GlassNode primitive whenever the
-          button is mounted and enabled. Pressing (pointer or keyboard) briefly raises the lens
-          optics — a slightly stronger refraction and glow held for a beat after release — instead
-          of toggling the glass. The optics are customizable per instance via glassLens (lens
-          optics) and glassTint (chrome tint), and glassBackdrop feeds the refraction a real image
-          so the glass visibly bends what is behind the button.
+          The body is frosted, bent at the rim and lit, inside a hairline over a faint shadow. Press
+          it (pointer or keyboard) and it grows and lights up; under a pointer it also follows it a
+          little, and the label goes with it. The look and the motion are ported from
+          unzoid/liquid-glass, and every number of the look can be changed through the surfaceLook
+          prop. surfaceLook=&quot;classic&quot; is the button as it was before: a clear pill over a
+          displacement map.
+        </p>
+        <p>
+          The glass looks through what is behind the button: the first opaque background colour up
+          the tree and an ancestor&apos;s CSS background image, or the image given as glassBackdrop.
+          Light or dark glass follows the label&apos;s colour: the default label is white, so the
+          glass is dark.
         </p>
       </div>
 
@@ -143,6 +175,11 @@ export default function GlassButtonPage() {
 
       <div>
         <h2>Variants</h2>
+        <p>
+          With the glass look the variants are materials: glass is regular glass (frosted and
+          toned), tinted is regular glass under the theme accent, and ghost is clear glass (no
+          frost, no tone, colours split at its rim).
+        </p>
         <BackdropPreview>
           {(backdrop) => (
             <Row>
@@ -181,33 +218,103 @@ export default function GlassButtonPage() {
 
       <div>
         <h2>Custom tint</h2>
-        <PreviewContainer>
-          <GlassButton
-            glassTint={{ color: "#7c3aed", opacity: 0.14, borderOpacity: 0.4 }}
-            variant="tinted"
-          >
-            Violet
+        <p>
+          glassTint lays a tint over the glass, whatever the variant: a name, or your own colours.
+        </p>
+        <BackdropPreview>
+          {(backdrop) => (
+            <Row>
+              <GlassButton glassBackdrop={backdrop} glassTint="aqua">
+                Aqua
+              </GlassButton>
+              <GlassButton
+                glassBackdrop={backdrop}
+                glassTint={{ color: "#7c3aed", opacity: 0.3, highlightOpacity: 0.35 }}
+              >
+                Violet
+              </GlassButton>
+            </Row>
+          )}
+        </BackdropPreview>
+      </div>
+
+      <div>
+        <h2>Look</h2>
+        <p>
+          Press a button. First the default (the glass look), then the same look with a few numbers
+          changed (less frost, a stronger shadow), then clear glass, then light glass under a dark
+          label, then the default with the library&apos;s own lens over it (displacement and colour
+          separation, through glassLens; under this much frost they are faint, and show more the
+          clearer the glass), and last surfaceLook=&quot;classic&quot;, the look from before. The
+          buttons find the picture behind them and look through it.
+        </p>
+        <LookScene>
+          <GlassButton size="lg">Default</GlassButton>
+          <GlassButton size="lg" surfaceLook={{ frost: 6, shadow: 0.4 }}>
+            Less frost
           </GlassButton>
-        </PreviewContainer>
+          <GlassButton size="lg" surfaceLook={{ material: "clear" }}>
+            Clear
+          </GlassButton>
+          <GlassButton size="lg" style={DARK_LABEL}>
+            Light
+          </GlassButton>
+          <GlassButton glassLens={{ scaleX: 18, scaleY: 18, chroma: 2 }} size="lg">
+            Lens
+          </GlassButton>
+          <GlassButton size="lg" surfaceLook="classic">
+            Classic
+          </GlassButton>
+        </LookScene>
       </div>
 
       <div>
         <h2>Usage</h2>
-        <CodeBlock>{`import { useRef } from "react";
+        <CodeBlock>{`import { useRef, type CSSProperties } from "react";
 import { GlassButton } from "@liquid-glass/design-system";
 
-const heroRef = useRef<HTMLDivElement>(null);
-
-<div ref={heroRef} style={{ backgroundImage: "url(/images/hero.jpg)", backgroundSize: "cover" }}>
-  <GlassButton
-    size="md"
-    variant="glass"
-    glassBackdrop={{ image: "/images/hero.jpg", anchor: heroRef }}
-    onClick={() => console.log("pressed")}
-  >
+// The glass look. The button finds the picture behind it: the first opaque
+// background colour up the tree and an ancestor's CSS background image.
+<div style={{ backgroundImage: "url(/images/hero.jpg)", backgroundSize: "cover" }}>
+  <GlassButton size="md" variant="glass" onClick={() => console.log("pressed")}>
     Press me
   </GlassButton>
-</div>`}</CodeBlock>
+</div>
+
+// A picture that is not an ancestor's CSS background: say which, and what it covers.
+const heroRef = useRef<HTMLDivElement>(null);
+
+<div ref={heroRef} className="hero">
+  <img alt="" className="hero__cover" src="/images/hero.jpg" />
+  <GlassButton glassBackdrop={{ image: "/images/hero.jpg", anchor: heroRef }}>
+    Press me
+  </GlassButton>
+</div>
+
+// The glass look with some of its numbers changed:
+<GlassButton surfaceLook={{ frost: 6, shadow: 0.4 }}>Press me</GlassButton>
+
+// Clear glass instead of the variant's material:
+<GlassButton surfaceLook={{ material: "clear" }}>Press me</GlassButton>
+
+// Light glass: give the label a dark colour, or name the appearance.
+<GlassButton style={{ "--lgds-button-text": "#111827" } as CSSProperties}>
+  Press me
+</GlassButton>
+<GlassButton surfaceLook={{ appearance: "light" }}>Press me</GlassButton>
+
+// The library's own lens over the look: displacement, colour separation.
+// The same names and units as LensParams; all off until you set one.
+<GlassButton glassLens={{ scaleX: 18, scaleY: 18, chroma: 2 }}>Press me</GlassButton>
+
+// A tint over the glass: a name, or your own colours.
+<GlassButton glassTint="aqua">Press me</GlassButton>
+<GlassButton glassTint={{ color: "#7c3aed", opacity: 0.3, highlightOpacity: 0.35 }}>
+  Press me
+</GlassButton>
+
+// The look from before:
+<GlassButton surfaceLook="classic">Press me</GlassButton>`}</CodeBlock>
       </div>
 
       <div>
@@ -218,7 +325,9 @@ const heroRef = useRef<HTMLDivElement>(null);
         <h2>Size presets</h2>
         <p>
           Generated from the shipped presets in sizes.ts. Tier optics derive from one ratio
-          profile anchored at md, so every size renders the same material.
+          profile anchored at md, so every size renders the same material. These optics are the
+          classic look&apos;s: the glass look takes a preset&apos;s height, padding, font size and
+          corner radius, and no lens unless glassLens names one.
         </p>
         <PresetTable presets={GLASS_BUTTON_SIZE_PRESETS} />
       </div>

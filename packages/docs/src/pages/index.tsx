@@ -46,8 +46,13 @@ export default function IntroductionPage() {
       </p>
       <p>
         Five components are live — Glass Button, Glass Dropdown, Glass Modal, Glass Slider, and
-        Glass Switch. Most render single-lens glass through the library's GlassNode primitive; the
-        dropdown renders merged (liquid blend) glass so its trigger and menu goo together.
+        Glass Switch. By default the button, the dropdown and the modal are each one body of glass
+        (frosted, bent at the rim, lit, with a hairline and a shadow), and the thumbs of the slider
+        and the switch lift into a clear lens while held; these looks and their motion are ported
+        from unzoid/liquid-glass. Every component keeps its classic look too
+        (surfaceLook=&quot;classic&quot;, thumbLook=&quot;classic&quot;): single-lens glass over a
+        displacement map through the library's GlassNode primitive, and for the dropdown merged
+        (liquid blend) glass so its trigger and menu goo together.
       </p>
     </Stack>
   );

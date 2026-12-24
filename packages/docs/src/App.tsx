@@ -11,6 +11,7 @@ import GlassSliderPage from "./pages/components/GlassSliderPage";
 import GlassSwitchPage from "./pages/components/GlassSwitchPage";
 import GuidesPage from "./pages/guides";
 import ControllerPage from "./pages/library/ControllerPage";
+import GlassNodePage from "./pages/library/GlassNodePage";
 import LensParamsPage from "./pages/library/LensParamsPage";
 import LiquidBlendPage from "./pages/library/LiquidBlendPage";
 import ReactPage from "./pages/library/ReactPage";
@@ -127,6 +128,7 @@ const routes: Record<string, ComponentType> = {
   "/": IntroductionPage,
   "/guides": GuidesPage,
   "/library/controller": ControllerPage,
+  "/library/glass-node": GlassNodePage,
   "/library/liquid-blend": LiquidBlendPage,
   "/library/lens-params": LensParamsPage,
   "/library/react": ReactPage,

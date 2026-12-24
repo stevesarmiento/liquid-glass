@@ -9,6 +9,7 @@ import type {
 } from "liquid-glass";
 import type { GlassComponentSize } from "../sizes";
 import type { GlassPressHighlight } from "../press";
+import type { GlassSurfaceLookProp } from "../../../lib/surfaceLook";
 
 export type GlassButtonVariant = "glass" | "tinted" | "ghost";
 
@@ -57,6 +58,21 @@ export interface GlassButtonProps extends ButtonHTMLAttributes<HTMLButtonElement
    * out through the glass) on top of the natural cue.
    */
   pressHighlight?: GlassPressHighlight;
+  /**
+   * How the button looks. "glass" (the default) is one body of glass:
+   * frosted, bent at the rim, lit, with a hairline and a shadow, that grows,
+   * lights up and is pulled toward the pointer while pressed. A settings
+   * object is that look with numbers replaced (see `GlassSurfaceLookOptions`).
+   * "classic" is the button as it was before: a clear pill over a
+   * displacement map.
+   *
+   * In the glass look the variants are materials (`glass` regular, `ghost`
+   * clear, `tinted` regular under the accent), light or dark glass follows
+   * the label's colour, `glassLens` layers the library's lens over the look
+   * (only what it names; its `radius` is the corner radius), `glassTint`
+   * lays over the glass, and `engineMode` and `pressHighlight` do nothing.
+   */
+  surfaceLook?: GlassSurfaceLookProp;
   /** Preset size for the button geometry and lens optics. */
   size?: GlassComponentSize;
   /** Visual style of the button chrome. */

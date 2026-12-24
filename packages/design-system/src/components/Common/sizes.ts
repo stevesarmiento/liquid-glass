@@ -57,23 +57,27 @@ function tierLens(
 }
 
 /**
- * Anchored at the md thumb short side 22 (ratio anchor; thumb geometry now
- * trackHeight − 4 per tier so the resting thumb nearly fills the track —
- * optics scale with the short side). glow/edge
- * retuned 1 → 0.5 (Sep 2026): at full strength the in-filter specular
- * saturates to a solid white band across a thumb-sized lens top.
+ * Baked Sep 2026 from a playground preset tuned on the 220×220 stage lens
+ * (Copy preset -> ratios of anchor 220): strong magnifying scaleX with a
+ * softer scaleY, flat dome, near-zero depth, light chroma + blur, and an
+ * explicit folded-edge maxSlope 12.9 (thumb geometry is trackHeight − 4 per
+ * tier; optics scale with the short side).
  */
+const SWITCH_ANCHOR = 220;
 const SWITCH_OPTICS_PROFILE: LensSizeProfile = {
-  anchorMinSide: 22,
-  scaleX: 7.5 / 22,
-  scaleY: 2 / 22,
-  depth: 7.5 / 22,
+  anchorMinSide: SWITCH_ANCHOR,
+  scaleX: 394.5 / SWITCH_ANCHOR,
+  scaleY: 120.5 / SWITCH_ANCHOR,
+  depth: 2 / SWITCH_ANCHOR,
   dome: 0,
-  blur: 2 / 22,
-  chroma: 0.6,
-  splay: 0.1,
-  glow: 0.5,
-  edge: 0.5,
+  blur: 1.1 / SWITCH_ANCHOR,
+  chroma: 0.36,
+  splay: 0.445,
+  glow: 0.75,
+  edge: 0.78,
+  glowSpread: 0.05,
+  specularRotation: -80,
+  maxSlope: 12.9,
 };
 
 /**
@@ -99,29 +103,28 @@ const BUTTON_OPTICS_PROFILE: LensSizeProfile = {
 
 /**
  * Baked Sep 2026 from a playground preset tuned on the 220×220 stage lens
- * (Copy preset -> ratios of anchor 220): strong negative (demagnifying)
- * scaleX wraps the track around the pill ends, gentler positive scaleY,
- * dome carries the bend, near-zero depth (dome-led field), no chroma/blur.
- * The px values scale per tier — the raw stage numbers overshoot a thumb
- * (scaleY 79.5 > thumb height reads as flat "clipped" bands).
+ * (Copy preset -> ratios of anchor 220): gentle negative (demagnifying)
+ * scaleX with a mild positive scaleY, near-flat depth/dome, soft chroma
+ * fringe + light blur, maxSlope eased to 8.65 (still a folded edge, calmer
+ * than the earlier 15.55 bake). The px values scale per tier.
  * Thumb geometry shrunk one notch per tier (Sep 2026): the resting pills
  * read too large; optics follow the smaller short side automatically.
  */
 const SLIDER_ANCHOR = 220;
 const SLIDER_OPTICS_PROFILE: LensSizeProfile = {
   anchorMinSide: SLIDER_ANCHOR,
-  scaleX: -211.5 / SLIDER_ANCHOR,
-  scaleY: 79.5 / SLIDER_ANCHOR,
-  depth: 4.5 / SLIDER_ANCHOR,
-  dome: 130 / SLIDER_ANCHOR,
-  blur: 0,
-  chroma: 0,
+  scaleX: -29 / SLIDER_ANCHOR,
+  scaleY: 17.5 / SLIDER_ANCHOR,
+  depth: 2 / SLIDER_ANCHOR,
+  dome: 6 / SLIDER_ANCHOR,
+  blur: 1.3 / SLIDER_ANCHOR,
+  chroma: 0.51,
   splay: 0.72,
   glow: 0.75,
   edge: 0.78,
   glowSpread: 0.05,
   specularRotation: -80,
-  maxSlope: 15.55,
+  maxSlope: 8.65,
 };
 
 /**

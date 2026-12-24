@@ -1,4 +1,4 @@
-import { memo, type CSSProperties, type PointerEvent, type RefObject } from "react";
+import { memo, type ComponentProps, type CSSProperties, type PointerEvent, type RefObject } from "react";
 import type { GlassTint, GlassTintInput, GlassTintName, LiquidGlassEngineMode, LiquidGlassRenderer, ResolvedLensParams } from "liquid-glass";
 import type { GlassPressHighlight } from "@liquid-glass/design-system";
 
@@ -38,7 +38,8 @@ interface PlaygroundStageProps {
   sourceZoom: number;
   sourceRef: RefObject<HTMLDivElement | null>;
   stageMode: StageMode;
-  switchLensOverrideEnabled: boolean;
+  movedLensKeys: ComponentProps<typeof ComponentDock>["movedLensKeys"];
+  thumbTint: ComponentProps<typeof ComponentDock>["thumbTint"];
   targetRef: RefObject<HTMLDivElement | null>;
   tint: GlassTint;
   visibility: ComponentVisibility;
@@ -73,7 +74,8 @@ export const PlaygroundStage = memo(function PlaygroundStage({
   sourceZoom,
   sourceRef,
   stageMode,
-  switchLensOverrideEnabled,
+  movedLensKeys,
+  thumbTint,
   targetRef,
   tint,
   visibility,
@@ -154,7 +156,8 @@ export const PlaygroundStage = memo(function PlaygroundStage({
         renderer={renderer}
         sliderValue={sliderValue}
         sourceZoom={sourceZoom}
-        switchLensOverrideEnabled={switchLensOverrideEnabled}
+        movedLensKeys={movedLensKeys}
+        thumbTint={thumbTint}
         visibility={visibility}
       />
       {stageMode === "iphone" && (

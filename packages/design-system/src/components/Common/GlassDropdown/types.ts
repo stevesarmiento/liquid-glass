@@ -7,6 +7,7 @@ import type {
   LiquidGlassEngineMode
 } from "liquid-glass";
 import type { GlassPressHighlight } from "../press";
+import type { GlassSurfaceLookProp } from "../../../lib/surfaceLook";
 
 export interface GlassDropdownItem {
   id: string;
@@ -81,5 +82,21 @@ export interface GlassDropdownProps {
    * neck reacts) and springs back with a bounce on release. Defaults to true.
    */
   materialDeformation?: boolean;
+  /**
+   * How the dropdown looks. "glass" (the default) is one body of glass
+   * (frosted, bent at the rim, lit, with a hairline and a shadow): the
+   * button's, which grows into the menu when it opens. A settings object is
+   * that look with numbers replaced (see `GlassSurfaceLookOptions`).
+   * "classic" is the dropdown as it was before: two lenses over a
+   * displacement map, joined by a neck.
+   *
+   * In the glass look light or dark glass follows the text's colour,
+   * `glassLens` layers the library's lens over the look (only what it
+   * names), `glassTint` lays over the glass, a `glassBackdrop` is what the
+   * glass looks through but is not needed for it, `materialDeformation`
+   * turns the press of a row on and off, and `blend`, `engineMode` and
+   * `pressHighlight` do nothing.
+   */
+  surfaceLook?: GlassSurfaceLookProp;
   className?: string;
 }

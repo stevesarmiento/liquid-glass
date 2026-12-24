@@ -4,7 +4,7 @@ import {
   getGlassQualityLevel,
   subscribeGlassQuality,
   type GlassQualityLevel,
-} from "../web/quality";
+} from "../scene/quality";
 
 const getServerSnapshot = (): GlassQualityLevel => 0;
 

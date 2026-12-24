@@ -47,40 +47,44 @@ const LEGACY_SLIDER_OPTICS: Partial<GlassPresetLens> = {
 };
 
 /**
- * Slider md anchor after the Sep 2026 playground bake: a stage-tuned preset
- * (anchor 220) converted to ratios — negative scaleX (demagnify/wrap),
- * dome-led bend, no chroma/blur. md thumb short side is 26 (thumb geometry
- * shrunk one notch per tier, Sep 2026).
+ * Slider md anchor after the Sep 2026 playground bakes: a stage-tuned preset
+ * (anchor 220) converted to ratios — gentle negative scaleX (demagnify),
+ * near-flat depth/dome, soft chroma + blur, maxSlope 8.65. md thumb short
+ * side is 26 (thumb geometry shrunk one notch per tier, Sep 2026).
  */
 const RETUNED_SLIDER_MD: Partial<GlassPresetLens> = {
-  scaleX: (-211.5 / 220) * 26,
-  scaleY: (79.5 / 220) * 26,
-  depth: (4.5 / 220) * 26,
-  dome: (130 / 220) * 26,
-  blur: 0,
-  chroma: 0,
+  scaleX: (-29 / 220) * 26,
+  scaleY: (17.5 / 220) * 26,
+  depth: (2 / 220) * 26,
+  dome: (6 / 220) * 26,
+  blur: (1.3 / 220) * 26,
+  chroma: 0.51,
   splay: 0.72,
   glow: 0.75,
   edge: 0.78,
   glowSpread: 0.05,
   specularRotation: -80,
-  maxSlope: 15.55,
+  maxSlope: 8.65,
 };
 
 /**
- * Switch md anchor after the spec retune (glow/edge 1 → 0.5) and the thumb
- * height bump (short side 22 → 26; ratios anchored at 22 scale with it).
+ * Switch md anchor after the Sep 2026 playground bake: a stage-tuned preset
+ * (anchor 220) converted to ratios — strong magnifying scaleX, flat dome,
+ * light chroma + blur, maxSlope 12.9. md thumb short side is 26.
  */
 const RETUNED_SWITCH_MD: Partial<GlassPresetLens> = {
-  scaleX: (7.5 / 22) * 26,
-  scaleY: (2 / 22) * 26,
-  depth: (7.5 / 22) * 26,
+  scaleX: (394.5 / 220) * 26,
+  scaleY: (120.5 / 220) * 26,
+  depth: (2 / 220) * 26,
   dome: 0,
-  blur: (2 / 22) * 26,
-  chroma: 0.6,
-  splay: 0.1,
-  glow: 0.5,
-  edge: 0.5,
+  blur: (1.1 / 220) * 26,
+  chroma: 0.36,
+  splay: 0.445,
+  glow: 0.75,
+  edge: 0.78,
+  glowSpread: 0.05,
+  specularRotation: -80,
+  maxSlope: 12.9,
 };
 const RETUNED_BUTTON_MD: Partial<GlassPresetLens> = { ...LEGACY_BUTTON_OPTICS.md, glow: 0.5, edge: 0.5 };
 
@@ -123,10 +127,7 @@ describe("size tier derivation", () => {
           expect(lens[key], `${name}/${size}/${key} max`).toBeLessThanOrEqual(limit.max);
           // Radius intentionally exceeds min-side/2 for capsules; every other
           // px optic must survive normalization untouched.
-          expect(normalized[key], `${name}/${size}/${key} clamped`).toBeCloseTo(
-            lens[key] as number,
-            10,
-          );
+          expect(normalized[key], `${name}/${size}/${key} clamped`).toBeCloseTo(lens[key] as number, 10);
         }
       }
     }
@@ -155,16 +156,20 @@ describe("size tier derivation", () => {
     // gone. These assertions document the change (and fail loudly if someone
     // reintroduces drift by hand-editing generated tiers instead of using
     // the override maps).
-    expect(GLASS_SWITCH_SIZE_PRESETS.xl.lens.scaleX).toBeLessThan(
+    // Sep 2026 switch bake magnifies strongly (394.5 at the 220 anchor), so
+    // relative displacement now EXCEEDS the legacy xl value — the fold cap
+    // (maxSlope 12.9) governs the rendered slope instead of the raw scale.
+    expect(GLASS_SWITCH_SIZE_PRESETS.xl.lens.scaleX).toBeGreaterThan(
       LEGACY_SWITCH_OPTICS.xl.scaleX as number,
     );
     expect(GLASS_SWITCH_SIZE_PRESETS.lg.lens.dome).toBe(0);
     expect(GLASS_SWITCH_SIZE_PRESETS.xl.lens.dome).toBe(0);
     expect(GLASS_BUTTON_SIZE_PRESETS.lg.lens.dome).toBe(0);
     expect(GLASS_BUTTON_SIZE_PRESETS.xl.lens.dome).toBe(0);
-    // Blur is proportional now, not a constant 2px.
+    // Blur is proportional now, not a constant 2px (and far lighter
+    // post-bake: 1.1px at the 220 anchor).
     expect(GLASS_SWITCH_SIZE_PRESETS.sm.lens.blur).toBeLessThan(2);
-    expect(GLASS_SWITCH_SIZE_PRESETS.xl.lens.blur).toBeGreaterThan(2);
+    expect(GLASS_SWITCH_SIZE_PRESETS.xl.lens.blur).toBeGreaterThan(GLASS_SWITCH_SIZE_PRESETS.sm.lens.blur);
     // Slider tiers scale around the md anchor instead of sharing one set;
     // scaleX is negative (demagnifying wrap), so |xl| > |sm|.
     expect(Math.abs(GLASS_SLIDER_SIZE_PRESETS.sm.lens.scaleX)).toBeLessThan(

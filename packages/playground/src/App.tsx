@@ -39,6 +39,9 @@ import {
   type WallpaperId,
 } from "./playgroundConfig";
 import { recordDebugState } from "./debugTrap";
+import { ALL_LENS_KEYS } from "./playgroundUtils";
+
+const NO_LENS_KEYS: ReadonlySet<keyof LensParams> = new Set();
 
 export default function App() {
   const [lens, setLens] = useState<ResolvedLensParams>(INITIAL_LENS);
@@ -50,7 +53,11 @@ export default function App() {
   const [tintName, setTintName] = useState<GlassTintName>("clear");
   const [customTint, setCustomTint] = useState(INITIAL_CUSTOM_TINT);
   const [sliderValue, setSliderValue] = useState(62);
-  const [switchLensOverrideEnabled, setSwitchLensOverrideEnabled] = useState(false);
+  // The lens-look switch and slider start from their own look and take only
+  // what was moved here: the stage sliders that were touched, and the tint
+  // once any of its controls was.
+  const [movedLensKeys, setMovedLensKeys] = useState<ReadonlySet<keyof LensParams>>(NO_LENS_KEYS);
+  const [tintMoved, setTintMoved] = useState(false);
   const [isModalVisible, setIsModalVisible] = useState(false);
   const renderMode: LiquidGlassRenderMode = "target";
   const [visibility, setVisibility] = useState<ComponentVisibility>(INITIAL_VISIBILITY);
@@ -126,7 +133,7 @@ export default function App() {
   });
 
   function updateLens(key: keyof LensParams, value: number) {
-    setSwitchLensOverrideEnabled(true);
+    setMovedLensKeys((current) => (current.has(key) ? current : new Set(current).add(key)));
     setLens((current) => {
       const next = {
         ...current,
@@ -158,12 +165,13 @@ export default function App() {
     recordDebugState("preset", id);
     const preset = LENS_STAGE_PRESETS.find((entry) => entry.id === id);
     if (!preset) return;
-    setSwitchLensOverrideEnabled(true);
+    setMovedLensKeys(ALL_LENS_KEYS);
     setLens({ ...preset.lens });
   }
 
   function updateCustomTint(key: keyof typeof INITIAL_CUSTOM_TINT, value: string | number) {
     recordDebugState(`tint:${key}`, value);
+    setTintMoved(true);
     setTintMode("custom");
     setCustomTint((current) => ({
       ...current,
@@ -215,7 +223,8 @@ export default function App() {
         sourceZoom={sourceZoom}
         sourceRef={sourceRef}
         stageMode={stageMode}
-        switchLensOverrideEnabled={switchLensOverrideEnabled}
+        movedLensKeys={movedLensKeys}
+        thumbTint={tintMoved ? glassTint : undefined}
         targetRef={targetRef}
         tint={tint}
         visibility={visibility}
@@ -236,9 +245,10 @@ export default function App() {
 
       <GlassPreviewModal
         engineMode={engineMode}
-        glassTint={glassTint}
+        glassTint={tintMoved ? glassTint : undefined}
         isVisible={isModalVisible}
         lens={lens}
+        movedLensKeys={movedLensKeys}
         onClose={closeModal}
         renderer={INITIAL_RENDERER}
       />
@@ -267,8 +277,14 @@ export default function App() {
         onLensChange={updateLens}
         onLensPresetSelect={applyLensPreset}
         onPressHighlightChange={setPressHighlight}
-        onTintModeChange={setTintMode}
-        onTintNameChange={setTintName}
+        onTintModeChange={(mode) => {
+          setTintMoved(true);
+          setTintMode(mode);
+        }}
+        onTintNameChange={(name) => {
+          setTintMoved(true);
+          setTintName(name);
+        }}
         onAdaptiveQualityChange={setAdaptiveQuality}
         adaptiveQuality={adaptiveQuality}
         onPreviewActiveChange={setPreviewActive}

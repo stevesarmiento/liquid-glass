@@ -1,5 +1,11 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
-import { getGlassPerfSnapshot, type GlassPerfSnapshot } from "liquid-glass";
+import {
+  getGlassPerfSnapshot,
+  setGlassGpuTimingEnabled,
+  type GlassPerfSnapshot,
+} from "liquid-glass";
+
+import { formatPerfOverlay } from "./perfOverlayText";
 
 const POLL_MS = 500;
 
@@ -34,27 +40,17 @@ export function PerfOverlay() {
       lastRef.current = { snap, at };
       if (!last) return;
 
-      const seconds = Math.max(0.001, (at - last.at) / 1000);
-      const rate = (next: number, previous: number) => Math.round((next - previous) / seconds);
-
-      const hits = snap.maps.cacheHits - last.snap.maps.cacheHits;
-      const misses = snap.maps.cacheMisses - last.snap.maps.cacheMisses;
-      const lookups = hits + misses;
-      const hitPercent = lookups > 0 ? Math.round((hits / lookups) * 100) : 100;
-
-      setText(
-        [
-          `draws/s  svg ${rate(snap.draws.svg, last.snap.draws.svg)}  cpu ${rate(snap.draws.canvas, last.snap.draws.canvas)}  gl ${rate(snap.draws.webgl, last.snap.draws.webgl)}`,
-          `maps/s   gen ${rate(snap.maps.generated, last.snap.maps.generated)}  hit ${hitPercent}%  (other ${rate(snap.maps.generatedOutsideCache, last.snap.maps.generatedOutsideCache)})`,
-          `blur/s   hit ${rate(snap.blur.cacheHits, last.snap.blur.cacheHits)}  miss ${rate(snap.blur.cacheMisses, last.snap.blur.cacheMisses)}`,
-          `gl ctx   ${snap.webglContexts.active} active (${snap.webglContexts.created} created)`,
-        ].join("\n"),
-      );
+      setText(formatPerfOverlay(last.snap, snap, (at - last.at) / 1000));
     };
 
+    // GPU timer queries are opt-in; only pay for them while the overlay is up.
+    setGlassGpuTimingEnabled(true);
     tick();
     const id = window.setInterval(tick, POLL_MS);
-    return () => window.clearInterval(id);
+    return () => {
+      window.clearInterval(id);
+      setGlassGpuTimingEnabled(false);
+    };
   }, []);
 
   return (

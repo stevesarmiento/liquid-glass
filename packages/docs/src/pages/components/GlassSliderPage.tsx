@@ -24,10 +24,19 @@ const PROP_ROWS: PropRow[] = [
   { name: "controlHeight", type: "number", defaultValue: "size preset", description: "Height of the slider interaction area." },
   { name: "trackHeight", type: "number", defaultValue: "size preset", description: "Height of the slider track." },
   { name: "disabled", type: "boolean", defaultValue: "false", description: "Disables the slider." },
-  { name: "glassLens", type: "Partial<LensParams>", description: "Glass lens tuning for the thumb node." },
-  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Dynamic tint forwarded to the glass thumb node." },
-  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Frosted background blur in px for the glass thumb surface." },
-  { name: "engineMode", type: "LiquidGlassEngineMode", defaultValue: '"auto"', description: "Engine mode forwarded to liquid-glass." },
+  { name: "glassLens", type: "Partial<LensParams>", description: "With the lens look: the resting thumb's width and height, and the library's own lens over the look (scaleX, scaleY, depth, dome, splay, maxSlope, chroma, glow, edge, blur; all off until set). With the classic look: full lens tuning for the thumb node." },
+  {
+    name: "thumbLook",
+    type: '"lens" | "classic" | GlassThumbLookOptions',
+    defaultValue: '"lens"',
+    description:
+      "How the thumb looks. \"lens\": a white thumb that lifts into a clear lens while held and bends what is under it at the rim, inside a dark hairline over a soft shadow. A settings object is that look with numbers replaced (tune them in the playground's look lab, #look). \"classic\" is the earlier look: a clear pill over a displacement map.",
+  },
+  { name: "glassTint", type: "GlassTintName | GlassTintInput | GlassTint", description: "Colours the glass while it is held: a fill, a coloured border, a glow inside, saturation of what shows through, and the shadow's colour and strength. A name (\"aqua\"), your own colours, or a resolved tint. The thumb at rest stays white." },
+  { name: "glassSurfaceBlur", type: "number | string", defaultValue: "0", description: "Blurs what shows through the glass, in px. With the lens look, glassLens.blur and thumbLook.blur take precedence over it." },
+  { name: "materialDeformation", type: "boolean", defaultValue: "true", description: "Lets the glass stretch with its speed and when it is pulled past an end. false keeps its shape." },
+  { name: "materialLag", type: "boolean", defaultValue: "true", description: "Lets the glass trail behind a fast drag and wobble when it stops. Needs materialDeformation." },
+  { name: "engineMode", type: "LiquidGlassEngineMode", defaultValue: '"auto"', description: "Classic look only: the engine that builds its displacement map. The lens look has no map." },
   { name: "renderer", type: "GlassRendererMode", description: "Renderer mode forwarded to liquid-glass." },
 ];
 
@@ -54,6 +63,24 @@ const SizeLabel = styled.span`
   font-weight: 650;
 `;
 
+const LensScene = styled.div`
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: center;
+  gap: 26px;
+  min-height: 220px;
+  padding: 24px;
+  /* The thumbs find this picture themselves and refract it. */
+  background-image: url(/images/rinaldo-armida.jpg);
+  background-position: center;
+  background-size: cover;
+  border-radius: 8px;
+
+  @media (max-width: 720px) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+`;
+
 const CodeBlock = styled.pre`
   margin: 0;
   padding: 16px;
@@ -74,9 +101,10 @@ export default function GlassSliderPage() {
         <h1>Glass Slider</h1>
         <p>Range input with a glass thumb node powered by the liquid-glass primitives.</p>
         <p>
-          The thumb currently renders single-lens glass through the library's GlassNode primitive;
-          its glass is customizable per instance via the glassLens (lens optics) and glassTint
-          (chrome tint) props.
+          At rest the thumb is white. Press and hold it and it lifts into a clear lens that grows past
+          the track and bends what is under it at the rim; it stretches with its speed and springs back when let go. The look and
+          the motion are ported from unzoid/liquid-glass, and every number of the look can be changed
+          through the thumbLook prop.
         </p>
       </div>
 
@@ -115,6 +143,32 @@ export default function GlassSliderPage() {
       </div>
 
       <div>
+        <h2>Look</h2>
+        <p>
+          Press and hold a thumb. First the default (the lens look), then the same look with a few
+          numbers changed, then the default with the library&apos;s own lens over it (more bend, splay
+          and colour separation, through glassLens), then the default under a tint (glassTint), and
+          last thumbLook=&quot;classic&quot;, the look from before. The thumbs find the picture behind
+          them and bend it.
+        </p>
+        <LensScene>
+          <GlassSlider defaultValue={58} size="lg" />
+          <GlassSlider
+            defaultValue={58}
+            size="lg"
+            thumbLook={{ growX: 0.6, hairline: 0.6, shadow: 0.3, veil: 0.2 }}
+          />
+          <GlassSlider
+            defaultValue={58}
+            glassLens={{ scaleX: 22, scaleY: 16, depth: 16, splay: 0.4, chroma: 2.5 }}
+            size="lg"
+          />
+          <GlassSlider defaultValue={58} glassTint="aqua" size="lg" />
+          <GlassSlider defaultValue={58} size="lg" thumbLook="classic" />
+        </LensScene>
+      </div>
+
+      <div>
         <h2>Usage</h2>
         <CodeBlock>{`import { GlassSlider } from "@liquid-glass/design-system";
 
@@ -125,7 +179,21 @@ export default function GlassSliderPage() {
   showValue
   value={value}
   onValueChange={setValue}
-/>`}</CodeBlock>
+/>
+
+// The lens look with some of its numbers changed:
+<GlassSlider thumbLook={{ rimBend: 0.4, dispersion: 0.06 }} />
+
+// The library's own lens over the look: more bend, splay, colour separation.
+// The same names and units as LensParams; all off until you set one.
+<GlassSlider glassLens={{ scaleX: 22, scaleY: 16, depth: 16, splay: 0.4, chroma: 2.5 }} />
+
+// A tint over the held glass: a name, or your own colours.
+<GlassSlider glassTint="aqua" />
+<GlassSlider glassTint={{ color: "#1a88f8", opacity: 0.3, highlightOpacity: 0.35 }} />
+
+// The look from before:
+<GlassSlider thumbLook="classic" />`}</CodeBlock>
       </div>
 
       <div>

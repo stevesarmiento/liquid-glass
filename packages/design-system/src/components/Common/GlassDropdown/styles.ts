@@ -119,6 +119,18 @@ export const Menu = styled.div<{ $fallback: boolean; $interactive: boolean; $vis
   visibility: ${({ $visible }) => ($visible ? "visible" : "hidden")};
   pointer-events: ${({ $interactive }) => ($interactive ? "auto" : "none")};
 
+  /* The glass look: the menu arrives as one (the frame loop writes its
+     opacity, scale, blur and clip), so its rows do not come in one by one,
+     and a pressed row is moved by the frame loop, not by a transition. */
+  &[data-look="glass"] [role="menuitem"] {
+    transform: none;
+    transition: background-color 140ms ease;
+  }
+
+  &[data-look="glass"] [role="menuitem"]:not([aria-disabled="true"]) {
+    opacity: 1;
+  }
+
   ${({ $fallback }) =>
     $fallback &&
     css`

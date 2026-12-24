@@ -3,7 +3,13 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_LENS_PARAMS, type ResolvedLensParams } from "liquid-glass";
 
 import { INITIAL_LENS } from "./playgroundConfig";
-import { forwardLensOptics, formatLensPresetTs, lensEquals } from "./playgroundUtils";
+import {
+  ALL_LENS_KEYS,
+  forwardLensOptics,
+  formatLensPresetTs,
+  lensEquals,
+  pickLensOptics,
+} from "./playgroundUtils";
 
 describe("forwardLensOptics", () => {
   it("forwards every engine optic except geometry", () => {
@@ -78,5 +84,45 @@ describe("lensEquals", () => {
   it("is true only when every lens field matches", () => {
     expect(lensEquals({ ...INITIAL_LENS }, INITIAL_LENS)).toBe(true);
     expect(lensEquals({ ...INITIAL_LENS, blur: 9 }, INITIAL_LENS)).toBe(false);
+  });
+});
+
+describe("pickLensOptics", () => {
+  const optics = forwardLensOptics(INITIAL_LENS);
+
+  it("is nothing when no setting was moved", () => {
+    expect(pickLensOptics(optics, new Set())).toBeUndefined();
+  });
+
+  it("is nothing when only geometry was moved: the controls have their own", () => {
+    expect(pickLensOptics(optics, new Set(["width", "height", "radius"]))).toBeUndefined();
+  });
+
+  it("holds only the settings that were moved", () => {
+    expect(pickLensOptics(optics, new Set(["splay", "chroma", "width"]))).toStrictEqual({
+      splay: INITIAL_LENS.splay,
+      chroma: INITIAL_LENS.chroma,
+    });
+  });
+
+  it("keeps a moved setting that is zero", () => {
+    expect(pickLensOptics({ ...optics, blur: 0 }, new Set(["blur"]))).toStrictEqual({ blur: 0 });
+  });
+
+  it("does not change what it was given", () => {
+    const before = { ...optics };
+    pickLensOptics(optics, new Set(["splay"]));
+    expect(optics).toEqual(before);
+  });
+});
+
+describe("ALL_LENS_KEYS", () => {
+  it("is every setting of the lens", () => {
+    expect([...ALL_LENS_KEYS].sort()).toEqual(Object.keys(DEFAULT_LENS_PARAMS).sort());
+  });
+
+  it("picks every forwarded setting", () => {
+    const optics = forwardLensOptics(INITIAL_LENS);
+    expect(pickLensOptics(optics, ALL_LENS_KEYS)).toStrictEqual(optics);
   });
 });

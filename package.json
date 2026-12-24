@@ -20,7 +20,7 @@
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
-    "build:all": "turbo run build build:wasm",
+    "build:all": "turbo run build:wasm && turbo run build",
     "build:wasm": "turbo run build:wasm",
     "test": "cargo test && turbo run test",
     "test:wasm": "cd packages/liquid-glass && bun run test:wasm",
@@ -29,7 +29,8 @@
     "format:check": "prettier --check .",
     "changeset": "changeset",
     "version": "changeset version",
-    "release": "turbo run build && changeset publish",
+    "check:package": "cd packages/liquid-glass && bun run check:package",
+    "release": "bun run build:all && changeset publish",
     "playground": "cd packages/playground && bun run dev",
     "docs": "cd packages/docs && bun run dev",
     "download": "node scripts/download.mjs",

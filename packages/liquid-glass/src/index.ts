@@ -31,19 +31,19 @@ export {
   getMapUrlCacheStats,
   type MapUrlCacheOptions,
   type MapUrlCacheStats,
-} from "./web/map-url-cache";
+} from "./render/svg/map-url-cache";
 export {
   countMapGeneratedOutsideCache,
   getGlassPerfSnapshot,
   resetGlassPerfCounters,
   type GlassDrawBackend,
   type GlassPerfSnapshot,
-} from "./web/perf-stats";
+} from "./scene/perf-stats";
 export {
   createRenderGate,
   type RenderGate,
   type RenderGateOptions,
-} from "./web/render-gate";
+} from "./scene/render-gate";
 export {
   createGlassQualityGovernor,
   getGlassQualityLevel,
@@ -52,7 +52,7 @@ export {
   subscribeGlassQuality,
   type GlassQualityGovernorOptions,
   type GlassQualityLevel,
-} from "./web/quality";
+} from "./scene/quality";
 export {
   colorMatrixForScale,
   colorMatrixStringForScale,
@@ -81,23 +81,30 @@ export {
 } from "./engine/map-slope";
 export { PARITY_TOLERANCE, compareEngineOutput, compareMapBytes } from "./engine/parity";
 export type { ParityResult } from "./engine/parity";
-// Pure material-physics utilities (no DOM, no React) shared with the
-// material-behavior hooks in liquid-glass/react.
-export { createSpring, rubberband, type Spring, type SpringConfig } from "./react/material/spring";
+// The motion of glass controls (no DOM, no React): springs, the press,
+// deformation and grab state machines and their tuning numbers. The hooks in
+// liquid-glass/react are thin wrappers around these.
+export * from "./motion";
+// The lifted thumb of a switch or a slider: its look, and the machines that
+// move it (ported from unzoid/liquid-glass, see THIRD_PARTY_NOTICES.md).
+export * from "./thumb";
+// A surface as one body of glass (a button, a menu, a dialog): its look
+// (ported from unzoid/liquid-glass, see THIRD_PARTY_NOTICES.md).
+export * from "./surface";
 export {
   getGlassFilterBleed,
   getGlassFilterPrimitiveVersion,
   getGlassFilterVersion,
-} from "./web/filter-version";
-export { isSafari } from "./web/is-safari";
-export { renderLocalGlassCanvas } from "./web/local-canvas";
+} from "./render/svg/filter-version";
+export { isSafari } from "./scene/is-safari";
+export { renderLocalGlassCanvas } from "./render/cpu/local-canvas";
 export {
   GLASS_TINTS,
   createGlassTint,
   parseCssColor,
   resolveGlassTint,
   withTintBackgroundAlpha,
-} from "./web/tints";
+} from "./render/tints";
 export type {
   ActiveLiquidGlassEngineMode,
   DisplacementMap,
@@ -121,8 +128,8 @@ export type {
   GlassRendererMode,
   LocalGlassCanvasRenderInput,
   LocalGlassCanvasRenderResult,
-} from "./web/local-canvas";
-export type { GlassTint, GlassTintInput, GlassTintName, GlassTintPreset, ParsedCssColor } from "./web/tints";
+} from "./render/cpu/local-canvas";
+export type { GlassTint, GlassTintInput, GlassTintName, GlassTintPreset, ParsedCssColor } from "./render/tints";
 export {
   DEFAULT_MERGED_BLEND,
   createLiquidGlassController,
@@ -131,7 +138,15 @@ export {
   type LiquidGlassControllerOptions,
   type LiquidGlassControllerStats,
   type LiquidGlassRenderer,
-} from "./web/controller";
+} from "./scene/controller";
+// A glass control without a framework: what the React GlassNode draws from a
+// canvas source, behind a plain object.
+export { createGlassNode, type GlassNodeHandle, type GlassNodeOptions } from "./node/glass-node";
+export {
+  preloadLiquidGlass,
+  type PreloadLiquidGlassOptions,
+  type PreloadLiquidGlassResult,
+} from "./scene/preload";
 export {
   createWebglGlassRenderer,
   type WebglGlassChrome,
@@ -141,25 +156,26 @@ export {
   type WebglGlassRendererOptions,
   type WebglGlassSceneSource,
   type WebglGlassViewport,
-} from "./web/webgl-renderer";
+} from "./render/webgl/renderer";
 export {
   buildLocalGlassDrawInput,
   renderLocalGlassWebgl,
   type LocalGlassDrawBuild,
   type LocalGlassDrawSpec,
   type LocalGlassWebglRenderInput,
-} from "./web/webgl-local";
+} from "./render/webgl/local";
 export {
   createGlassCompositor,
   getSharedGlassCompositor,
   resetSharedGlassCompositorForTests,
+  setGlassGpuTimingEnabled,
   type CreateGlassCompositorOptions,
   type GlassCompositor,
   type GlassCompositorInstance,
   type GlassCompositorTarget,
-} from "./web/glass-compositor";
+} from "./render/compositor";
 export {
   boxMatchedSigma,
   gaussianBlurKernel,
   type GaussianBlurKernel,
-} from "./web/webgl-shaders";
+} from "./render/webgl/blur";

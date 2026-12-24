@@ -20,6 +20,7 @@ const menu: NavGroup[] = [
     label: "Library",
     items: [
       { href: "/library/controller", label: "Controller" },
+      { href: "/library/glass-node", label: "Glass Node" },
       { href: "/library/liquid-blend", label: "Liquid Blend" },
       { href: "/library/lens-params", label: "Lens Params" },
       { href: "/library/react", label: "React" },

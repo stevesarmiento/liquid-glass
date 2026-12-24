@@ -18,8 +18,8 @@ import type { DisplacementMap, LensParams, LiquidGlassEngine } from "./types";
  * Storage is a WeakMap keyed by engine instance so custom/test engines never
  * collide with the shared one and drop their cache when collected. The inner
  * Map's insertion order doubles as the LRU order. The key includes the live
- * `engine.mode` so the auto engine's ts→wasm upgrade naturally invalidates
- * stale TS-generated entries (they age out via the byte budget).
+ * `engine.mode`, so an engine that changes mode while it runs never serves
+ * maps generated under the other one (they age out via the byte budget).
  */
 
 interface MapCacheEntry {
@@ -41,6 +41,7 @@ const stats = {
   hits: 0,
   misses: 0,
   generated: 0,
+  generatedMs: 0,
   evicted: 0,
 };
 
@@ -77,7 +78,9 @@ export function getCachedDisplacementMap(
 
   stats.misses += 1;
   stats.generated += 1;
+  const startedAt = typeof performance !== "undefined" ? performance.now() : 0;
   const map = engine.generateDisplacementMap(normalized);
+  if (typeof performance !== "undefined") stats.generatedMs += performance.now() - startedAt;
   const bytes = map.rgba.byteLength;
   cache.entries.set(key, { map, bytes });
   cache.bytes += bytes;
@@ -110,6 +113,8 @@ export interface DisplacementMapCacheStats {
   hits: number;
   misses: number;
   generated: number;
+  /** Main-thread time spent in `generateDisplacementMap` for those misses, in ms. */
+  generatedMs: number;
   evicted: number;
 }
 
@@ -124,5 +129,6 @@ export function clearDisplacementMapCache(): void {
   stats.hits = 0;
   stats.misses = 0;
   stats.generated = 0;
+  stats.generatedMs = 0;
   stats.evicted = 0;
 }

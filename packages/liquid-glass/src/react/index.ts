@@ -1,6 +1,6 @@
 export { LiquidGlass, type LiquidGlassProps } from "./LiquidGlass";
-export type { LensInstanceInput, LiquidGlassController } from "../web/controller";
-export type { GlassTint, GlassTintInput, GlassTintName } from "../web/tints";
+export type { LensInstanceInput, LiquidGlassController } from "../scene/controller";
+export type { GlassTint, GlassTintInput, GlassTintName } from "../render/tints";
 export { GlassNode, type GlassNodeProps } from "./GlassNode";
 export {
   GlassSurface,
@@ -9,7 +9,7 @@ export {
   type GlassTone,
 } from "./GlassSurface";
 export { ensureLiquidGlassStyles, LIQUID_GLASS_STYLES } from "./inject-styles";
-export { createSpring, rubberband, type Spring, type SpringConfig } from "./material/spring";
+export * from "../motion";
 export {
   GlassPressEffects,
   updateGlassPointerLight,

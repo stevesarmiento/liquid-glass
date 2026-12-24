@@ -250,7 +250,7 @@ controller.destroy(); // cancels pending frames, disconnects observers`}</CodeBl
                 <td>Anywhere WebGL2 is available; downgrades to canvas otherwise (and on context loss)</td>
                 <td>Yes — preferred; draws the full shader chrome</td>
                 <td>
-                  GPU two-pass Gaussian blur, displacement, chroma split, and specular in one draw.
+                  GPU Gaussian blur (downsampled when wide), then displacement, chroma split, and specular in one draw.
                   Fastest path.
                 </td>
               </tr>
@@ -274,6 +274,28 @@ controller.destroy(); // cancels pending frames, disconnects observers`}</CodeBl
             </tbody>
           </Matrix>
         </MatrixWrap>
+      </div>
+
+      <div>
+        <h2>Startup and preloading</h2>
+        <p>
+          The WebGL renderer needs shader programs: two for the blur, one for rect glass, and one
+          for merged shapes. Chrome and Safari build them in the background, so mounting the first
+          piece of glass does not stall the page while the compiler runs; until they are done the
+          glass shows its surface without refraction, then draws. Firefox cannot report progress
+          and builds them on the spot, the merged one when a merged shape is first drawn. To have
+          glass draw on its first frame, start that work early — at app start, on route prefetch,
+          or on hover of a link to a page with glass:
+        </p>
+        <CodeBlock>{`import { preloadLiquidGlass } from "liquid-glass";
+
+void preloadLiquidGlass();
+// { engineMode: "wasm" } also loads the WASM engine;
+// { webgl: false } skips the context on pages that only refract live DOM.`}</CodeBlock>
+        <p>
+          It resolves with which engine and whether WebGL are ready, never rejects, and is safe to
+          call repeatedly and during server rendering.
+        </p>
       </div>
 
       <div>

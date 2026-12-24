@@ -15,7 +15,7 @@ import {
   type ComponentVisibility,
   type PreviewBackground,
 } from "../playgroundConfig";
-import { forwardLensOptics } from "../playgroundUtils";
+import { forwardLensOptics, pickLensOptics } from "../playgroundUtils";
 
 interface ComponentDockProps {
   backgroundUrl: string;
@@ -35,7 +35,10 @@ interface ComponentDockProps {
   sliderValue: number;
   /** Global source zoom for previews (Global section; 1 = off). */
   sourceZoom: number;
-  switchLensOverrideEnabled: boolean;
+  /** The stage lens settings the person has moved: what the components take over their own look. */
+  movedLensKeys: ReadonlySet<keyof LensParams>;
+  /** The tint laid over the components' own look: undefined until a tint control is moved. */
+  thumbTint: ComponentProps<typeof GlassSlider>["glassTint"];
   visibility: ComponentVisibility;
 }
 
@@ -60,7 +63,8 @@ export const ComponentDock = memo(function ComponentDock({
   renderer,
   sliderValue,
   sourceZoom,
-  switchLensOverrideEnabled,
+  movedLensKeys,
+  thumbTint,
   visibility,
 }: ComponentDockProps) {
   const visiblePreviewCount =
@@ -69,30 +73,22 @@ export const ComponentDock = memo(function ComponentDock({
     Number(visibility.button) +
     Number(visibility.dropdown) +
     Number(visibility.modal);
-  // Mirrors switchLens: per-tier preset geometry AND optics until the user
-  // touches a stage slider — then stage optics forward (preset geometry
-  // stays per tier so sm..xl remain distinguishable).
-  const sliderLens = useMemo<Partial<LensParams> | undefined>(
+  // The switch and the slider draw the lens look: their own look, per tier,
+  // with only the stage settings that were moved laid over it. Untouched,
+  // they are the look as it ships. (The stage's other numbers are sized for
+  // a 220 px lens; a thumb keeps its own fold cap until that is moved too.)
+  const thumbLens = useMemo<Partial<LensParams> | undefined>(
     () =>
-      switchLensOverrideEnabled
-        ? forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 })
-        : undefined,
-    [lens, switchLensOverrideEnabled],
+      pickLensOptics(forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 }), movedLensKeys),
+    [lens, movedLensKeys],
   );
-  const switchLens = useMemo<Partial<LensParams> | undefined>(
+  // The button, the dropdown and the modal draw the glass look, and take the
+  // stage's settings the same way: only what was moved, over the look as it ships.
+  const buttonLens = thumbLens;
+  const dropdownLens = useMemo<Partial<LensParams> | undefined>(
     () =>
-      switchLensOverrideEnabled
-        ? forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 })
-        : undefined,
-    [lens, switchLensOverrideEnabled],
-  );
-  const buttonLens = useMemo<Partial<LensParams>>(
-    () => forwardLensOptics(lens, { depth: 12, dome: 80, blur: 3, mapSize: 384 }),
-    [lens],
-  );
-  const dropdownLens = useMemo<Partial<LensParams>>(
-    () => forwardLensOptics(lens, { depth: 16, dome: 60, blur: 3, mapSize: 256 }),
-    [lens],
+      pickLensOptics(forwardLensOptics(lens, { depth: 16, dome: 60, blur: 3, mapSize: 256 }), movedLensKeys),
+    [lens, movedLensKeys],
   );
 
   if (visiblePreviewCount === 0) return null;
@@ -117,9 +113,9 @@ export const ComponentDock = memo(function ComponentDock({
                 defaultValue={sliderValue}
                 glassSourceZoom={sourceZoom}
                 engineMode={engineMode}
-                glassLens={sliderLens}
+                glassLens={thumbLens}
                 glassSurfaceBlur={0}
-                glassTint={glassTint}
+                glassTint={thumbTint}
                 max={100}
                 min={0}
                 renderer={renderer}
@@ -137,9 +133,9 @@ export const ComponentDock = memo(function ComponentDock({
           key={`switch-${previewBackground}`}
           engineMode={engineMode}
           sourceZoom={sourceZoom}
-          glassLens={switchLens}
+          glassLens={thumbLens}
           glassSurfaceBlur={0}
-          glassTint={glassTint}
+          glassTint={thumbTint}
           renderer={renderer}
         />
       )}
@@ -151,7 +147,7 @@ export const ComponentDock = memo(function ComponentDock({
               glassBackdrop={{ image: backgroundUrl, anchor: containerRef }}
               glassLens={buttonLens}
               glassSurfaceBlur={0}
-              glassTint={glassTint}
+              glassTint={thumbTint}
               key={buttonSize}
               pressHighlight={pressHighlight}
               renderer={renderer}
@@ -170,7 +166,7 @@ export const ComponentDock = memo(function ComponentDock({
             gap={dropdownGap}
             glassBackdrop={{ image: backgroundUrl, anchor: containerRef }}
             glassLens={dropdownLens}
-            glassTint={glassTint}
+            glassTint={thumbTint}
             items={DROPDOWN_PREVIEW_ITEMS}
             label="Open dropdown menu"
             pressHighlight={pressHighlight}
@@ -183,7 +179,7 @@ export const ComponentDock = memo(function ComponentDock({
             engineMode={engineMode}
             glassBackdrop={{ image: backgroundUrl, anchor: containerRef }}
             glassSurfaceBlur={0}
-            glassTint={glassTint}
+            glassTint={thumbTint}
             onClick={onModalOpen}
             pressHighlight={pressHighlight}
             renderer={renderer}

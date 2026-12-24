@@ -33,7 +33,7 @@ This project is early and moving quickly. The core package is usable for experim
 `liquid-glass` currently covers several layers:
 
 - deterministic lens normalization, geometry, and displacement-map generation
-- TypeScript and Rust/WASM engine modes, with automatic fallback
+- TypeScript engine by default, with an opt-in Rust/WASM build of the same maths (byte parity, automatic fallback)
 - DOM/SVG filtering for live HTML scenes
 - WebGL2 and CPU canvas renderers for image/canvas-backed scenes
 - component-local rendering via `GlassNode`, `GlassSurface`, and local canvas/WebGL helpers
@@ -179,7 +179,9 @@ bun run release
 
 Only `liquid-glass` is publishable. Workspace apps and `@liquid-glass/design-system` are private.
 
-CI runs on every push to `main` and every pull request. It installs Bun and Rust, runs `cargo test`, builds WASM, builds packages, typechecks, runs tests, and checks Prettier formatting.
+`bun run release` builds the packages and the WASM engine before publishing, so it needs Rust and `wasm-pack`. The WASM is build output and is not in git: `liquid-glass` checks itself before it is packed and refuses to publish without it, with a broken one, or with one that draws different maps from the TypeScript engine. `bun run check:package` runs the same check by itself.
+
+CI runs on every push to `main` and every pull request. It installs Bun and Rust, runs `cargo test`, builds WASM, builds packages, checks the package contents, typechecks, runs tests, and checks Prettier formatting.
 
 ## Open Source
 

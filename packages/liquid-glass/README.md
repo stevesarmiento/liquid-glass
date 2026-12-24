@@ -10,9 +10,10 @@ This package is early and moving quickly. It is ready for experimentation, but A
 The package exposes:
 
 - deterministic lens math and displacement map generation
-- TypeScript fallback engine
-- optional Rust/WASM engine
+- TypeScript engine (the default)
+- optional Rust/WASM engine (`mode: "wasm"`)
 - scene-level DOM/SVG, canvas, and WebGL2 controller
+- a framework-free glass node for controls (`createGlassNode`)
 - component-local canvas and WebGL2 renderers
 - React primitives via `liquid-glass/react`
 
@@ -27,19 +28,27 @@ bun add liquid-glass
 ```ts
 import { createLiquidGlassEngine, getSharedLiquidGlassEngine, normalizeLensParams } from "liquid-glass";
 
-// Shared, cached per mode — preferred so N components reuse one engine.
-const engine = getSharedLiquidGlassEngine({ mode: "auto" });
+// Shared — preferred so N components reuse one engine.
+const engine = getSharedLiquidGlassEngine();
 
 // Or construct a private instance explicitly.
-const ownEngine = createLiquidGlassEngine({ mode: "ts" });
+const ownEngine = createLiquidGlassEngine();
 
 const lens = normalizeLensParams({ width: 180, height: 120 });
 const map = engine.generateDisplacementMap(lens);
 ```
 
-### WASM loading
+The default engine (`mode: "auto"`, same as `"ts"`) is TypeScript: ready
+synchronously, nothing to download. `mode: "wasm"` opts in to the Rust/WASM
+build of the same maths, which produces the same maps within one byte step.
+It is not the default because it is not faster: measured across map sizes
+from 32 to 1024 px, the TypeScript engine is 1.0–1.3x faster in V8 and
+1.2–1.7x faster in JavaScriptCore (`bun run bench:engine`,
+`bun run bench:browser`).
 
-The WASM engine is loaded through the package's `#wasm` subpath import
+### WASM loading (opt-in)
+
+With `mode: "wasm"`, the WASM engine is loaded through the package's `#wasm` subpath import
 (`package.json` `"imports"`), which resolves to the wasm-pack glue at
 `wasm/liquid_glass_core.js`. Node, Vite, webpack 5, and esbuild all resolve
 subpath imports, and the glue locates `liquid_glass_core_bg.wasm` with
@@ -47,9 +56,8 @@ subpath imports, and the glue locates `liquid_glass_core_bg.wasm` with
 asset automatically.
 
 If loading fails (e.g. plain Node, where `fetch` cannot read `file:` URLs),
-the engine warns once in development, `engine.ready` rejects with the error
-(`createLiquidGlassEngine({ mode: "auto" })` swallows it), and everything
-transparently falls back to the TypeScript engine.
+the engine warns once in development, `engine.ready` rejects with the error,
+and the engine keeps serving maps from the TypeScript implementation.
 
 ## Styles
 
@@ -155,16 +163,17 @@ The glass material's interaction physics are public hooks in
 design-system components:
 
 - `useGlassPress(options?)` — the press state machine: pressed + post-release
-  hold (default 320ms), a rAF press tween (`progress` 0..1, ease-out cubic,
+  hold (default 320ms), a press tween (`progress` 0..1, ease-out cubic,
   reduced-motion aware), spreadable `handlers` (pointer-capture safety,
   Space/Enter parity), imperative `press`/`holdRelease`/`releaseIfIdle`/
   `cancel`, and `boostLens(lens, boost?)` for progress-scaled optics.
 - `useGlassDeformation(ref, options?)` — imperative spring-driven deformation:
-  `setPull(px, velocity?)` tracks stiff (600/38) through a rubberband curve,
-  `release()` bounces back underdamped (380/16), `cancel()` clears. The
-  default "pull" mode stretches from an edge anchor with cross-axis volume
-  conservation; "press" mode compresses around the center (a press squish).
-  Writes `transform` directly per rAF — no React state per frame.
+  `setPull(px, velocity?)` tracks stiff (972/60.2, no overshoot) through a
+  rubberband curve, `release()` bounces back underdamped (447/18.6),
+  `cancel()` clears. The default "pull" mode stretches from an edge anchor
+  with cross-axis volume conservation; "press" mode compresses around the
+  center (a press squish). Writes `transform` directly each frame — no React
+  state per frame.
 - `useGlassGrab(ref, options?)` — grabbable material: press-and-drag does not
   move the element, it elastically deforms it — the 2D deflection vector is
   rubberbanded, the element translates/stretches toward the pull while
@@ -178,7 +187,30 @@ design-system components:
   riding the press tween; feed the cursor with
   `updateGlassPointerLight(el, event)`.
 - `createSpring` / `rubberband` — the pure physics underneath (also exported
-  from the package root).
+  from the package root). The spring follows the exact solution of the damped
+  oscillator, so the motion is the same at 60 and 120Hz and through dropped
+  frames.
+
+All of these animate on one shared frame loop, `glassTicker`: every frame it
+runs each subscriber's `motion` pass (advance springs and tweens), then every
+`read` pass (measure the DOM), then every `draw` pass (write styles, draw
+canvases). There is one `requestAnimationFrame` per frame however many
+controls are moving, and layout is computed at most once per frame. Join it
+from your own code with `glassTicker.add({ motion, read, draw })` — it
+returns the function that leaves — or `glassTicker.once("draw", fn)`.
+
+The state behind the hooks is exported too, free of React and the DOM, for
+controls that are not React components: `createGlassPressMachine`,
+`createGlassPressTween`, `boostGlassLens`, `createGlassDeformationMachine`,
+`computeDeformationTransform`, `createGlassGrabMachine`,
+`computeGrabTransform`. So is the arithmetic of the sliding controls:
+`trackPointer` (pointer x → the thumb's position along its track, plus how
+far past the end it is pulled), `sliderPercent` / `snapSliderValue` /
+`sliderValueAt` (range and step maths), and `createGlassSwitchGesture` /
+`switchCheckedAt` (tap versus drag, and the click a drag must swallow).
+
+Every tuning number — the hooks' defaults and the design-system controls'
+own (`BUTTON_*`, `SLIDER_*`, `SWITCH_*`, `DROPDOWN_*`) — is in `glassMotion`.
 
 ```tsx
 import { useRef } from "react";
@@ -322,6 +354,209 @@ Constraints and behavior:
   Single-lens paths ignore `tint` entirely (style your own overlay as
   before).
 
+## Glass node (no framework)
+
+`createGlassNode` is a glass control as a plain object: one element holding a
+refracting canvas and its surface. It is what the React `GlassNode` draws
+from a canvas source — the same element, the same pixels (a real-browser
+test holds the two to pixel equality), the same shared WebGL2 context — with
+the quality governor, offscreen pausing and reduced transparency built in.
+
+```ts
+import { createGlassNode } from "liquid-glass";
+
+const node = createGlassNode({
+  lens: { width: 96, height: 56, radius: 28 },
+  sourceWidth: track.clientWidth,
+  sourceHeight: track.clientHeight,
+  lensX: 0,
+  lensY: 8,
+  // Draw what is behind the glass. `ctx` is already scaled to CSS px.
+  drawSource: ({ ctx, metrics }) => drawScene(ctx, metrics.sourceWidth, metrics.sourceHeight),
+  // Bump when the drawn content changes. While it is the same, moving the
+  // lens skips the scene redraw and its blur.
+  sourceVersion: 0,
+});
+
+// The node fills its positioned parent, so put it in a box the size of the lens.
+thumb.append(node.element);
+
+node.update({ lensX: 120 }); // any number of calls in a frame make one draw
+node.invalidate(); // redraw although no option changed
+node.destroy(); // removes the element, gives up the compositor registration
+```
+
+- Options mirror `GlassNode`'s props: `lens`, `tint`, `sourceZoom`,
+  `renderer` (`"auto"`, `"webgl"` or `"canvas"`), `surfaceTone`,
+  `surfaceBlur`, `className`, `surfaceClassName`,
+  `respectReducedTransparency`, `adaptiveQuality`, `pauseOffscreen`,
+  `resizeSettleMs`, `engineMode`, `disabled`.
+- Draws are made on the shared frame loop (`glassTicker`'s draw pass), and
+  only when something the pixels depend on changed. A new `tint` restyles the
+  surface without redrawing.
+- It refracts what `drawSource` draws. To refract live DOM, or to float a
+  lens over a page or an image, use the [controller](#controller).
+- The motion of the React controls is plain objects too
+  (`createGlassPressMachine`, `createGlassDeformationMachine`,
+  `createGlassGrabMachine`, `glassTicker`); feed their output to
+  `node.update({ lens })` and to the element's transform.
+
+### Thumb lens
+
+The thumb of a switch or a slider can be drawn by its own pass instead of a
+displacement map: a white thumb at rest that lifts into a clear lens while it
+is held, pinching what is under it (a switch) or bending it at the rim (a
+slider), inside a dark hairline over a ring of shadow.
+
+```ts
+import {
+  createGlassNode,
+  createGlassThumbSwitchMachine,
+  glassThumbLensRect,
+  glassThumbLook,
+  warmGlassThumb,
+} from "liquid-glass";
+
+warmGlassThumb(); // build the pass before the first press
+const look = glassThumbLook("switch", "light"); // every number of the look; change any
+const machine = createGlassThumbSwitchMachine(false);
+machine.layout({ width: 54, travel: 18, rtl: false });
+
+// A press, then every frame:
+machine.press(x, performance.now());
+const frame = machine.advance(dtSeconds, nowMs); // progress, stretch, offset, on, moving
+const rect = glassThumbLensRect({ width: 32, height: 20 }, frame, "switch", look);
+node.update({
+  lens: { width: rect.width, height: rect.height, radius: rect.height / 2 },
+  lensX: thumbX + frame.offset + rect.x,
+  lensY: thumbY + rect.y,
+  thumb: { kind: "switch", lift: frame.progress, alpha: frame.progress, look },
+});
+node.flush(); // draw in this frame rather than the next
+```
+
+- `thumb` on `createGlassNode` turns the node into that pass. The drawing
+  reaches past the lens's box (hairline, shadow), so nothing around the node
+  may clip it; `drawSource` draws the same scene wherever the lens is.
+- `glassThumbLook(kind, appearance)` gives the defaults for a light or a dark
+  surface; `resolveGlassThumbLook(kind, appearance, overrides)` lays your
+  numbers over them. `GlassThumbLook` documents each one.
+- The library's own lens goes over that look, off by default: `scaleX`,
+  `scaleY`, `depth`, `dome`, `splay`, `maxSlope` (displacement, added to the
+  thumb's own bend), `chroma` (colour separation along the whole bend),
+  `glow`, `edge` and their shape settings (light on the face), and `blur`.
+  They are look settings with the names, units and limits of `LensParams`,
+  and they come in with the lift;
+  `glassThumbOpticsFromLens(lens)` picks them out of a lens's settings. A
+  node's `sourceZoom` applies to a thumb as to any node.
+- A tint goes over the lens too: `thumb: { ..., tint: glassThumbTint("aqua") }`.
+  `glassThumbTint` takes what a node's `tint` takes (a name, your own
+  colours, a resolved tint) and gives the numbers the pass draws with, or
+  null for none: a fill, a border, a glow inside, saturation, and the
+  shadow's colour and strength (a shadow opacity of 0.28, the default, leaves
+  the look's own shadow). A thumb node's own `tint` option is not used.
+- `createGlassThumbSliderMachine()` is the slider's counterpart: the lens
+  squashes with its speed, wobbles when it stops, and stretches when it is
+  pulled past an end.
+- Both machines take `deformation: () => boolean` (false: the lens keeps its
+  shape and is not pulled past an end); the slider's also takes `lag` (false:
+  it does not trail a fast drag or wobble).
+- Without WebGL2 the same pixels are computed on the CPU.
+- A thumb node takes no part in the adaptive quality governor: it has no
+  map or chroma to give up, so it is drawn the same at every level. Under
+  `prefers-reduced-transparency` it draws nothing (`node.refracting` is
+  false): show the resting thumb instead.
+
+The drawing, the default numbers and the motion are ported from
+[unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (MIT); see
+`THIRD_PARTY_NOTICES.md`. The lens settings above are this library's own.
+
+### Surface glass
+
+A button, a menu or a dialog can be drawn the same way: as one body of glass,
+by its own pass, instead of a displacement map. The scene behind it is
+frosted, the rim bends it, the face is toned, and the lighting, the hairline
+and the shadow are drawn with it, all in the canvas.
+
+```ts
+import {
+  createGlassNode,
+  createGlassSurfacePressMachine,
+  glassSurfaceLook,
+  glassThumbTint,
+  warmGlassSurface,
+} from "liquid-glass";
+
+warmGlassSurface(); // build the pass before the first surface is shown
+const look = glassSurfaceLook({ appearance: "light", width: 120, height: 44 });
+const node = createGlassNode({
+  lens: { width: 120, height: 44, radius: 22 },
+  // The frost reads the scene around the box: draw about 2.5 x the frost more on every side.
+  sourceWidth: 170,
+  sourceHeight: 94,
+  lensX: 25,
+  lensY: 25,
+  drawSource,
+  surface: { look },
+});
+
+// A press: the body grows, follows the pointer a little, and gathers light.
+const press = createGlassSurfacePressMachine();
+press.size(120, 44);
+press.press();
+const frame = press.advance(1 / 60);
+node.update({ surface: { look, light: frame.light } });
+```
+
+- `surface` on `createGlassNode`, and on the React `GlassNode`, turns the
+  node into that pass. `lens` then only gives the box and its radius. The
+  drawing reaches past the box for the hairline and the shadow
+  (`glassSurfaceBleed(look)`).
+- `glassSurfaceLook({ material, appearance, width, height, floating, tintAmount })`
+  gives the defaults: `"regular"` glass (frosted, toned) or `"clear"` (no
+  frost, colour fringes at the rim), on a light or a dark page; larger glass
+  casts a softer shadow, and `floating` glass (menus, dialogs) the deep one.
+  `resolveGlassSurfaceLook(options, overrides)` lays your numbers over them;
+  `GlassSurfaceLook` documents each one.
+- This library's own lens goes over the look, as on a thumb: `scaleX`,
+  `scaleY`, `chroma`, `glow`, `edge`, `blur` (added to the frost), `depth`,
+  `dome`, `splay` and the rest, all off by default.
+  `glassSurfaceOpticsFromLens(lens)` picks them out of a lens's settings.
+- A tint goes over it too: `surface: { look, tint: glassThumbTint("aqua") }`,
+  with the fill, border, highlight, saturation and shadow a node's `tint`
+  has. The look's own `tintColorR/G/B` and `tintColor` lay a colour over the
+  face that keeps the light and dark behind it.
+- `surface.light` (0..1) is the light a press gathers; `surface.alpha` how
+  much of the body is there.
+- `createGlassSurfacePressMachine()` is the motion of a pressed surface: it
+  grows (`glassSurfacePressScale(width)`), is pulled a little by the pointer
+  with a rubber band, and lights up. `advance(dt)` returns the grown and
+  pulled `body`, the `scale`, the `light` and whether it is still `moving`.
+  `deformation: () => false` keeps it from being pulled; `lag: () => false`
+  puts the pull on the pointer at once; `reducedMotion` leaves only the light.
+- `createGlassDialogMotion()` is how a dialog arrives and leaves: `aim(open)`,
+  `advance(dt)`, and `frame(width, height, radius)` for where the glass is
+  (it springs up from 0.88 of its size, a little below its place), how much
+  of it there is (`alpha`), how much scrim, and the scale, offset and blur
+  of its content.
+- `createGlassMenuMorph()` is a button that grows into a menu and back:
+  `frame({ button, panel, radius })` gives the body between the two boxes,
+  its corner radius (a drop until it is nearly open), how much of the
+  button's face is left, and the alpha, scale, offset and blur of the
+  menu's content. `mixGlassSurfaceLook(from, to, t)` is the look in between.
+- Without WebGL2 the same pixels are computed on the CPU.
+- Until the pass is built (the first surface on a page), and where glass
+  cannot be drawn (`prefers-reduced-transparency`, `disabled`), the node's
+  surface element and its `tint` stand in. A surface node takes no part in
+  the adaptive quality governor.
+
+The drawing, the default numbers and the press are ported from
+[unzoid/liquid-glass](https://github.com/unzoid/liquid-glass) (MIT); see
+`THIRD_PARTY_NOTICES.md`. Three things differ from it: the hairline is weighed
+against the frosted scene rather than the sharp one, frost is this library's
+own blur stage, and a menu is the button's own body grown, not a second body
+that melts out of it (this library draws one body per surface).
+
 ## Renderers
 
 The controller and `GlassNode` accept a `renderer` option: `"svg"`,
@@ -330,7 +565,7 @@ The controller and `GlassNode` accept a `renderer` option: `"svg"`,
 | Renderer | Scene source                   | Notes                                                                                                                                                                                            |
 | -------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `svg`    | live DOM                       | `feDisplacementMap` filter; the only renderer that can refract arbitrary HTML.                                                                                                                   |
-| `webgl`  | image / canvas / `ImageBitmap` | WebGL2 fragment shader; GPU two-pass Gaussian blur, displacement, chroma split, and specular in one draw. Fastest path.                                                                          |
+| `webgl`  | image / canvas / `ImageBitmap` | WebGL2 fragment shader; GPU Gaussian blur (downsampled when wide), then displacement, chroma split, and specular in one draw. Fastest path.                                                      |
 | `canvas` | image / canvas                 | CPU per-pixel sampling (`renderLocalGlassCanvas` / the controller's canvas overlay). Slow but dependency-free; the universal fallback.                                                           |
 | `auto`   | —                              | SVG for DOM scenes. Where the CPU canvas used to be chosen (Safari + `mode: "target"` + `sourceImageUrl`, or `GlassNode` `drawSource`), WebGL is tried first and the CPU canvas is the fallback. |
 
@@ -351,11 +586,70 @@ WebGL capabilities and limitations:
   variance-matched Gaussian instead of the CPU's box blur (slightly smoother
   tails), and the displacement map and mask edge are sampled with linear
   filtering/antialiasing instead of nearest/binary.
+- The blur costs about the same at every size. Wide blurs (sigma of 5 device
+  pixels and up, roughly `blur` 4 at 2x) run on a grid of cells up to 4 device
+  pixels wide instead of on every pixel; a blurred picture holds no detail
+  finer than that. The result stays within 4 of 255 levels of an exact
+  Gaussian at every `blur` and pixel ratio, which
+  `blur-quality.browser.test.ts` checks in Chrome, Safari and Firefox.
+- The glass pass is two shader programs built from one source
+  (`render/shaders/glass.frag.glsl`): one for a single rounded rect, one for
+  merged shapes and their chrome. A rect lens runs a shader well under half
+  the size, with 12 uniforms instead of 40. With `chroma: 0` either program reads the
+  backdrop once per pixel instead of three times; the adaptive quality
+  governor's first step down is exactly that. A uniform is only sent when its
+  value changed since the last pass with that program.
 
 For direct use, `createWebglGlassRenderer(canvas, options)` returns a
-renderer (or `null`) with `render`, `clear`, `isContextLost`, and `destroy`;
-`renderLocalGlassWebgl` is the component-local twin of
-`renderLocalGlassCanvas`.
+renderer (or `null`) with `render`, `prepare`, `clear`, `isContextLost`,
+`isReady`, and `destroy`; `renderLocalGlassWebgl` is the component-local twin
+of `renderLocalGlassCanvas`. `options.maskMode` (`"rect"` by default, or
+`"map"`) says which glass program to build first; the other is built the
+first time a draw needs it.
+
+### Startup and preloading
+
+WebGL glass needs shader programs: two for the blur, one for rect glass, and
+one for merged shapes (`GlassDropdown`, multi-lens blends). Chrome and Safari
+build them in the background (`KHR_parallel_shader_compile`), so mounting the
+first glass component does not stall the page while the compiler runs. Until
+they are done, a component shows its surface (tint, border, highlight)
+without refraction, and draws as soon as they are; if they fail to build it
+switches to the CPU canvas. Firefox has no way to report progress, so there
+the programs are built on the spot: the first three with the context, and the
+merged one when a merged shape is first drawn.
+
+To have glass draw on its very first frame, start that work early:
+
+```ts
+import { preloadLiquidGlass } from "liquid-glass";
+
+// App start, route prefetch, or hover on a link to a page with glass.
+void preloadLiquidGlass();
+```
+
+It creates the page's shared WebGL context, builds its programs, and loads
+the WASM engine when asked to (`{ engineMode: "wasm" }`). Pass
+`{ webgl: false }` on pages whose glass only refracts live DOM. It resolves
+with `{ engine, webgl }`, never rejects, and is safe to call repeatedly and
+during server rendering.
+
+When driving the pieces yourself:
+
+- `getSharedGlassCompositor()` has `isReady()` and `whenReady()`. Instances
+  updated before it is ready are queued and drawn when it is; `flush()` waits
+  for the programs instead.
+- `createWebglGlassRenderer` takes `onReady`, called once if the renderer was
+  created before its programs were done. A `render()` before then waits for
+  them, so draw from `onReady` to keep the main thread free.
+- `renderer.prepare(maskMode)` says whether a draw with that mask mode would
+  go ahead without waiting. If its program is not built yet it starts the
+  build and returns `false`, and `onReady` is called again when it is done.
+  Call it before each `render()`:
+  `if (renderer.prepare("map")) renderer.render(input)`.
+- `getGlassPerfSnapshot().programs` reports the builds: how many, whether
+  they ran in the background, the main-thread time they took, and the time
+  until they were usable.
 
 ## Accessibility
 

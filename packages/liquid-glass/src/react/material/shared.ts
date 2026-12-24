@@ -3,10 +3,6 @@
  * grab). Not part of the public API.
  */
 
-/** Monotonic-ish clock that works in browsers, jsdom, and SSR. */
-export const now = (): number =>
-  typeof performance !== "undefined" ? performance.now() : Date.now();
-
 export const prefersReducedMotion = (): boolean =>
   typeof window !== "undefined" &&
   typeof window.matchMedia === "function" &&
